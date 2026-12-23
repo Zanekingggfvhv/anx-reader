@@ -2,6 +2,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/translate/index.dart';
+import 'package:anx_reader/service/translate/translation_cache.dart';
 import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/widgets/common/container/filled_container.dart';
 import 'package:anx_reader/widgets/settings/service_config_form.dart';
@@ -123,6 +124,41 @@ class _TranslateSettingState extends State<TranslateSetting> {
               CustomSettingsTile(
                 child: TranslateSettingItem(service: service),
               ),
+          ],
+        ),
+        SettingsSection(
+          title: Text(L10n.of(context).translationCache),
+          tiles: [
+            SettingsTile.navigation(
+              title: Text(L10n.of(context).translationCacheClear),
+              description: Text(L10n.of(context).translationCacheClearTip),
+              onPressed: (context) {
+                SmartDialog.show(
+                  builder: (context) => AlertDialog(
+                    title: Text(L10n.of(context).commonConfirm),
+                    content: Text(L10n.of(context).translationCacheClearTip),
+                    actions: [
+                      TextButton(
+                        onPressed: () {
+                          SmartDialog.dismiss();
+                        },
+                        child: Text(L10n.of(context).commonCancel),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          await TranslationCache.instance.clear();
+                          SmartDialog.dismiss();
+                          if (context.mounted) {
+                            AnxToast.show(L10n.of(context).commonSaved);
+                          }
+                        },
+                        child: Text(L10n.of(context).commonConfirm),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ],
         ),
       ],

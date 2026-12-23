@@ -22,6 +22,7 @@ class AiStream extends ConsumerStatefulWidget {
     this.canCopy = true,
     this.regenerate = false,
     this.useAgent = false,
+    this.onCompleted,
   });
 
   final PromptTemplatePayload prompt;
@@ -30,6 +31,7 @@ class AiStream extends ConsumerStatefulWidget {
   final bool canCopy;
   final bool regenerate;
   final bool useAgent;
+  final ValueChanged<String>? onCompleted;
 
   @override
   AiStreamState createState() => AiStreamState();
@@ -46,7 +48,7 @@ class AiStreamState extends ConsumerState<AiStream> {
 
   Stream<String> _createStream(bool regenerate) {
     final messages = widget.prompt.buildMessages();
-    return aiGenerateStream(
+    final source = aiGenerateStream(
       messages,
       identifier: widget.identifier,
       config: widget.config,
@@ -54,6 +56,21 @@ class AiStreamState extends ConsumerState<AiStream> {
       useAgent: widget.useAgent,
       ref: ref,
     );
+    if (widget.onCompleted == null) {
+      return source;
+    }
+    return _notifyOnCompleted(source);
+  }
+
+  Stream<String> _notifyOnCompleted(Stream<String> source) async* {
+    String? last;
+    await for (final value in source) {
+      last = value;
+      yield value;
+    }
+    if (last != null) {
+      widget.onCompleted!(last);
+    }
   }
 
   @override
