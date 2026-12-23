@@ -27,7 +27,7 @@ class MicrosoftApiTranslateProvider extends TranslateServiceProvider {
     bool isFullText = false,
   }) {
     return convertStreamToWidget(
-      translateStream(text, from, to, contextText: contextText),
+      translateStreamWithCache(text, from, to, contextText: contextText),
     );
   }
 

@@ -1,6 +1,9 @@
 import 'dart:core';
 
+import 'dart:convert';
+
 import 'package:anx_reader/config/shared_preference_provider.dart';
+import 'package:anx_reader/enums/ai_prompts.dart';
 import 'package:anx_reader/enums/lang_list.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/service/config/config_item.dart';
@@ -8,6 +11,7 @@ import 'package:anx_reader/service/translate/ai.dart';
 import 'package:anx_reader/service/translate/deepl.dart';
 import 'package:anx_reader/service/translate/google_api.dart';
 import 'package:anx_reader/service/translate/microsoft_api.dart';
+import 'package:anx_reader/service/translate/translation_cache.dart';
 import 'package:anx_reader/service/translate/web_view.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -98,7 +102,54 @@ abstract class TranslateServiceProvider {
   });
 
   /// Translate text only (no widget), with retry logic.
+  /// Successful results are persisted in the local translation cache.
   Future<String> translateTextOnly(
+    String text,
+    LangListEnum from,
+    LangListEnum to, {
+    String? contextText,
+    bool isFullText = false,
+  }) async {
+    if (this is WebViewTranslateProvider) {
+      return _translateTextOnlyUncached(
+        text,
+        from,
+        to,
+        contextText: contextText,
+        isFullText: isFullText,
+      );
+    }
+
+    final extraParams = translationCacheExtraParams(
+      service: service,
+      isFullText: isFullText,
+      contextText: contextText,
+    );
+    final cacheKey = TranslationCacheKey.build(
+      text: text,
+      from: from.code,
+      to: to.code,
+      service: service.name,
+      extraParams: extraParams,
+    );
+
+    return translateWithCache(
+      cacheKey: cacheKey,
+      sourceLang: from.code,
+      targetLang: to.code,
+      service: service.name,
+      paramsFingerprint: translationCacheParamsFingerprint(extraParams),
+      fetch: () => _translateTextOnlyUncached(
+        text,
+        from,
+        to,
+        contextText: contextText,
+        isFullText: isFullText,
+      ),
+    );
+  }
+
+  Future<String> _translateTextOnlyUncached(
     String text,
     LangListEnum from,
     LangListEnum to, {
@@ -142,6 +193,73 @@ abstract class TranslateServiceProvider {
     }
 
     throw Exception('Translation failed after all retry attempts');
+  }
+
+  /// Stream translations, serving a cache hit without calling the provider API.
+  Stream<String> translateStreamWithCache(
+    String text,
+    LangListEnum from,
+    LangListEnum to, {
+    String? contextText,
+    bool isFullText = false,
+  }) async* {
+    if (this is WebViewTranslateProvider) {
+      yield* translateStream(
+        text,
+        from,
+        to,
+        contextText: contextText,
+        isFullText: isFullText,
+      );
+      return;
+    }
+
+    final extraParams = translationCacheExtraParams(
+      service: service,
+      isFullText: isFullText,
+      contextText: contextText,
+    );
+    final cacheKey = TranslationCacheKey.build(
+      text: text,
+      from: from.code,
+      to: to.code,
+      service: service.name,
+      extraParams: extraParams,
+    );
+    final cached = await TranslationCache.instance.get(cacheKey);
+    if (cached != null) {
+      yield cached;
+      return;
+    }
+
+    String? lastResult;
+    var failed = false;
+    try {
+      await for (final result in translateStream(
+        text,
+        from,
+        to,
+        contextText: contextText,
+        isFullText: isFullText,
+      )) {
+        lastResult = result;
+        yield result;
+      }
+    } catch (e) {
+      failed = true;
+      rethrow;
+    }
+
+    if (!failed && isSuccessfulTranslationResult(lastResult)) {
+      await TranslationCache.instance.put(
+        cacheKey: cacheKey,
+        translatedText: lastResult!,
+        sourceLang: from.code,
+        targetLang: to.code,
+        service: service.name,
+        paramsFingerprint: translationCacheParamsFingerprint(extraParams),
+      );
+    }
   }
 
   /// Returns the current configuration.
@@ -231,5 +349,101 @@ Future<String> translateTextOnly(String text,
     from,
     to,
     contextText: contextText,
+  );
+}
+
+/// Collects provider/model/prompt parameters that affect translation output.
+/// Secrets such as API keys are never included.
+Map<String, String> translationCacheExtraParams({
+  required TranslateService service,
+  required bool isFullText,
+  String? contextText,
+}) {
+  final params = <String, String>{
+    'isFullText': isFullText ? '1' : '0',
+    'contextText': (contextText ?? '').trim(),
+  };
+
+  if (service == TranslateService.ai) {
+    params['prompt'] = Prefs().getAiPrompt(
+      isFullText ? AiPrompts.fullTextTranslate : AiPrompts.translate,
+    );
+    params['model'] = aiTranslationModelFingerprint();
+  } else if (service == TranslateService.deepl) {
+    final config = service.provider.getConfig();
+    params['apiUrl'] = config['api_url']?.toString() ?? '';
+  }
+
+  return params;
+}
+
+String translationCacheKeyFor({
+  required String text,
+  required LangListEnum from,
+  required LangListEnum to,
+  required TranslateService service,
+  required bool isFullText,
+  String? contextText,
+}) {
+  return TranslationCacheKey.build(
+    text: text,
+    from: from.code,
+    to: to.code,
+    service: service.name,
+    extraParams: translationCacheExtraParams(
+      service: service,
+      isFullText: isFullText,
+      contextText: contextText,
+    ),
+  );
+}
+
+String aiTranslationModelFingerprint() {
+  try {
+    final rawProviders = Prefs().getAiProviders();
+    if (rawProviders.isNotEmpty) {
+      final selectedId = Prefs().selectedAiService;
+      Map<String, dynamic>? selected;
+      Map<String, dynamic>? firstEnabled;
+      for (final item in rawProviders) {
+        if (item is! Map) continue;
+        final map = item.map((key, value) => MapEntry(key.toString(), value));
+        if (map['id']?.toString() == selectedId) {
+          selected = map;
+          break;
+        }
+        if (firstEnabled == null && map['enabled'] != false) {
+          firstEnabled = map;
+        }
+      }
+      selected ??= firstEnabled;
+      if (selected != null) {
+        return [
+          selected['id'] ?? '',
+          selected['model'] ?? '',
+          selected['protocol'] ?? '',
+          selected['reasoningEffort'] ?? '',
+          selected['url'] ?? '',
+        ].join('|');
+      }
+    }
+  } catch (_) {
+    // Fall through to the legacy AI config fingerprint.
+  }
+
+  final identifier = Prefs().selectedAiService;
+  final config = Prefs().getAiConfig(identifier);
+  return [
+    identifier,
+    config['model'] ?? '',
+    config['url'] ?? '',
+  ].join('|');
+}
+
+String translationCacheParamsFingerprint(Map<String, String> extraParams) {
+  return jsonEncode(
+    Map<String, String>.fromEntries(
+      extraParams.entries.toList()..sort((a, b) => a.key.compareTo(b.key)),
+    ),
   );
 }
