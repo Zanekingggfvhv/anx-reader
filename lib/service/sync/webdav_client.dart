@@ -220,6 +220,31 @@ class WebdavClient extends SyncClientBase {
     r'^<(?:[A-Za-z][A-Za-z0-9+.-]*:[A-Za-z0-9._~:/+%=-]+|[0-9]+)>$',
   );
 
+  /// RFC 7232 strong ETag: quoted entity-tag, not a weak `W/` validator.
+  static bool isStrongDatabaseETag(String? tag) {
+    return tag != null && _strongETag.hasMatch(tag);
+  }
+
+  /// SHA-256 of the remote database bytes. Used when the server omits a
+  /// strong ETag so replacement can still detect a changed remote copy.
+  Future<String> hashRemoteDatabase(String remotePath) async {
+    final downloaded = await _client.c.req<ResponseBody>(
+      _client,
+      'GET',
+      _safeEncodePath(remotePath),
+      optionsHandler: (options) => options.responseType = ResponseType.stream,
+    );
+    final body = downloaded.data;
+    if (downloaded.statusCode != 200 || body == null) {
+      await body?.stream.drain<void>();
+      throw StateError(
+        'Could not read the remote database to verify its revision '
+        '(HTTP ${downloaded.statusCode}); kept the remote database',
+      );
+    }
+    return (await sha256.bind(body.stream).first).toString();
+  }
+
   @override
   Future<RemoteFile> uploadDatabase(
     String localPath,
@@ -234,10 +259,17 @@ class WebdavClient extends SyncClientBase {
 
     final path = _safeEncodePath(remotePath);
     final tag = expected?.eTag;
-    if (expected != null && (tag == null || !_strongETag.hasMatch(tag))) {
-      throw StateError(
-        'WebDAV did not provide a strong database revision; kept the remote database',
+    // Strong ETags remain the primary revision token. Some WebDAV servers
+    // omit getetag or only return a weak validator; fall back to a content
+    // hash captured now and re-checked under the parent lock.
+    final useStrongRevision = expected == null || isStrongDatabaseETag(tag);
+    String? expectedHash;
+    if (expected != null && !useStrongRevision) {
+      AnxLog.info(
+        'WebDAV database upload falling back to content-hash revision '
+        '(etag: ${tag ?? ''})',
       );
+      expectedHash = await hashRemoteDatabase(remotePath);
     }
 
     final split = path.lastIndexOf('/');
@@ -290,7 +322,8 @@ class WebdavClient extends SyncClientBase {
                 '<${destination(source)}> ($lockToken) <$url> ($lockToken)';
           }
         },
-      )).statusCode;
+      ))
+          .statusCode;
     }
 
     Future<void> unlock(String name, String token) async {
@@ -314,8 +347,7 @@ class WebdavClient extends SyncClientBase {
         client,
         'LOCK',
         name,
-        data:
-            '<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/>'
+        data: '<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/>'
             '</D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>',
         optionsHandler: (options) {
           options.contentType = 'application/xml; charset=utf-8';
@@ -339,7 +371,7 @@ class WebdavClient extends SyncClientBase {
       final bounded = timeout == null
           ? null
           : int.tryParse(RegExp(r'^Second-([0-9]+)$', caseSensitive: false)
-                                      .firstMatch(timeout)
+                  .firstMatch(timeout)
                   ?.group(1) ??
               '');
       if (response.statusCode != 200 ||
@@ -442,10 +474,14 @@ class WebdavClient extends SyncClientBase {
         final token = await lock(parent);
         try {
           final locked = await readProps(remotePath);
-          if (locked == null ||
-              locked.eTag != tag ||
+          final revisionChanged = locked == null ||
               locked.size != expected.size ||
-              locked.mTime != expected.mTime) {
+              locked.mTime != expected.mTime ||
+              (useStrongRevision
+                  ? locked.eTag != tag
+                  : locked.eTag != expected.eTag ||
+                      await hashRemoteDatabase(remotePath) != expectedHash);
+          if (revisionChanged) {
             throw StateError('Remote database changed; retry after syncing');
           }
           final status = await move(

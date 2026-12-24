@@ -81,9 +81,8 @@ void main() {
           if (failure == 'keep-unexpected-child') {
             files['${key.substring(0, key.lastIndexOf('/'))}/foreign'] = [88];
           }
-          final bytes = failure == 'keep-unexpected-child'
-              ? [0, 0, 0, 0]
-              : files[key];
+          final bytes =
+              failure == 'keep-unexpected-child' ? [0, 0, 0, 0] : files[key];
           response.statusCode = bytes == null ? 404 : 200;
           if (bytes != null) response.add(bytes);
         case 'PROPFIND':
@@ -266,16 +265,45 @@ void main() {
     );
   }
 
-  test('weak ETag stops before any staging write', () async {
-    tag = 'W/"v1"';
+  test('strong ETag still publishes through the locked replace path', () async {
+    expect(WebdavClient.isStrongDatabaseETag(tag), isTrue);
     final old = await client.readProps(path);
-    await expectLater(
-      client.uploadDatabase(snapshot.path, path, expected: old),
-      throwsStateError,
-    );
-    expect(requests, ['PROPFIND $live']);
-    expect(files[live], previous);
+    await client.uploadDatabase(snapshot.path, path, expected: old);
+    expect(files[live], next);
+    expect(files[sentinel], [99]);
   });
+
+  test('missing or weak ETag still replaces an unchanged remote database',
+      () async {
+    for (final weak in ['', 'W/"v1"']) {
+      files[live] = previous;
+      tag = weak;
+      requests.clear();
+      liveConditions.clear();
+      final old = await client.readProps(path);
+      expect(WebdavClient.isStrongDatabaseETag(old?.eTag), isFalse);
+      await client.uploadDatabase(snapshot.path, path, expected: old);
+      expect(files[live], next, reason: 'etag="$weak"');
+      expect(requests, contains('GET $live'));
+      expect(dirs, {parent});
+    }
+  });
+
+  test(
+    'missing or weak ETag keeps a remote database that changed under the lock',
+    () async {
+      tag = 'W/"v1"';
+      final old = await client.readProps(path);
+      failure = 'newer-under-lock';
+      await expectLater(
+        client.uploadDatabase(snapshot.path, path, expected: old),
+        throwsStateError,
+      );
+      expect(files[live], [9, 8, 7]);
+      expect(files[sentinel], [99]);
+      expect(dirs, {parent});
+    },
+  );
 
   test('unowned staging directory is not cleaned or modified', () async {
     failure = 'collection-collision';

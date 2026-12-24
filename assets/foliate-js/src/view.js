@@ -193,6 +193,8 @@ export class View extends HTMLElement {
       this.#lastCfi = cfi
       this.#emit('relocate', this.lastLocation)
     }
+
+    this.#translator.scheduleVisibleRefresh()
   }
 
   #onLoad({ doc, index }) {
@@ -207,6 +209,7 @@ export class View extends HTMLElement {
     
     // Start translation observation for this document
     this.#translator.observeDocument(doc)
+    this.#translator.scheduleVisibleRefresh()
     
     this.#emit('load', { doc, index })
   }

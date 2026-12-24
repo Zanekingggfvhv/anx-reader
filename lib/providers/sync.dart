@@ -12,6 +12,7 @@ import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
+import 'package:anx_reader/service/sync/webdav_client.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
@@ -103,7 +104,6 @@ class Sync extends _$Sync {
     return true;
   }
 
-
   Future<int> _nonDeletedBookCount() async {
     final books = await bookDao.selectNotDeleteBooks();
     return books.length;
@@ -164,9 +164,25 @@ class Sync extends _$Sync {
     final localDbTime = DBHelper.getLatestModTime(localDbPath);
     AnxLog.info('localDbTime: $localDbTime, remoteDbTime: ${remoteDb?.mTime}');
 
-    // Less than 5s difference, no sync needed
+    var remoteHashChanged = false;
+    if (client is WebdavClient &&
+        remoteDb != null &&
+        !WebdavClient.isStrongDatabaseETag(remoteDb.eTag)) {
+      final remoteHash =
+          await client.hashRemoteDatabase('anx/$remoteDbFileName');
+      final lastHash = Prefs().lastSyncedRemoteDbHash;
+      remoteHashChanged = lastHash != null && lastHash != remoteHash;
+      AnxLog.info(
+        'WebDAV remote database hash fallback: changed=$remoteHashChanged',
+      );
+    }
+
+    final remoteTime = remoteDb?.mTime;
+    // Less than 5s difference, no sync needed unless the content hash moved.
     if (remoteDb != null &&
-        localDbTime.difference(remoteDb.mTime!).inSeconds.abs() < 5) {
+        remoteTime != null &&
+        !remoteHashChanged &&
+        localDbTime.difference(remoteTime).inSeconds.abs() < 5) {
       return null;
     }
 
@@ -178,13 +194,11 @@ class Sync extends _$Sync {
     }
 
     if (requestedDirection == SyncDirection.both) {
-      if (Prefs().lastUploadBookDate == null ||
-          Prefs()
-                  .lastUploadBookDate!
-                  .difference(remoteDb.mTime!)
-                  .inSeconds
-                  .abs() >
-              5) {
+      final lastUpload = Prefs().lastUploadBookDate;
+      final remoteTimeChanged = lastUpload == null ||
+          remoteTime == null ||
+          lastUpload.difference(remoteTime).inSeconds.abs() > 5;
+      if (remoteTimeChanged || remoteHashChanged) {
         final choice = await _showSyncDirectionDialog(localDb, remoteDb);
         return choice == null ? null : (direction: choice, remote: remoteDb);
       }
@@ -480,6 +494,7 @@ class Sync extends _$Sync {
 
         case SyncDirection.both:
           if (remoteDb == null ||
+              remoteDb.mTime == null ||
               remoteDb.mTime!.isBefore(localDb.lastModifiedSync())) {
             if (await _rejectEmptyLibraryUploadIfNeeded()) {
               return false;
@@ -521,6 +536,14 @@ class Sync extends _$Sync {
           uploaded ?? await client.readProps('anx/$remoteDbFileName');
       if (newRemoteDb != null) {
         Prefs().lastUploadBookDate = newRemoteDb.mTime;
+      }
+      if (client is WebdavClient) {
+        try {
+          Prefs().lastSyncedRemoteDbHash =
+              await client.hashRemoteDatabase('anx/$remoteDbFileName');
+        } catch (e) {
+          AnxLog.warning('Failed to record remote database hash: $e');
+        }
       }
       return true;
     } catch (e) {
