@@ -17,7 +17,7 @@ In vertical scrolling (`flow: scrolled`), each chapter is an iframe whose docume
 
 ## Retry missed translations
 
-When this book's full-text translation mode is not off, the selection menu shows **Translate missed** / **补翻遗漏**. Tapping it closes the menu, force-translates the long-pressed paragraph if it has no rendered `.translated-text`, then translates other visible untranslated paragraphs within a 200px buffer. Paragraphs that already show a translation are skipped so the API is not called again. If full-text translation is off, the button stays hidden; the existing Translate action still translates the current selection in the popup.
+When this book's full-text translation mode is not off, the selection menu shows **Translate missed** / **补翻遗漏**. Tapping it starts the retry with the selection CFI and selected text, then closes the menu. The long-pressed paragraph is always force-translated, even if WebView visibility projection is wrong. Nearby untranslated paragraphs on the current screen are translated next; if the viewport scan finds nothing, the retry falls back to a few sibling paragraphs around the selection. Each target paragraph immediately shows a loading placeholder, then the real translation or a cleaned-up failure. A toast reports whether anything was translated. Translation bridge calls time out after 20 seconds so a hung request cannot block later retries. If full-text translation is off, the button stays hidden; the existing Translate action still translates the current selection in the popup.
 
 ## Manual check
 
@@ -25,4 +25,4 @@ When this book's full-text translation mode is not off, the selection menu shows
 2. Fling through several screens, then stop. Every paragraph still on screen should be in the target language.
 3. Scroll back to an earlier screen. Cached paragraphs should reappear immediately; previously skipped paragraphs should translate.
 4. Confirm a normal-speed scroll still translates without waiting for a full-book pass.
-5. Long-press a missed paragraph and tap Translate missed. That paragraph and other visible untranslated paragraphs should fill in; already translated paragraphs should stay unchanged.
+5. Long-press a missed paragraph and tap Translate missed. The paragraph should immediately show a loading placeholder, then the translation. Other visible untranslated paragraphs should fill in; already translated nearby paragraphs should stay unchanged. A toast should confirm the result.

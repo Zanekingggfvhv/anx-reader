@@ -637,9 +637,10 @@ export class View extends HTMLElement {
     this.#translator.clearTranslations()
   }
 
-  retryMissedTranslations(cfi) {
+  retryMissedTranslations(cfi, selectedText) {
     return this.#translator.retryMissedTranslations({
       cfi,
+      selectedText,
       resolveCfi: value => this.resolveCFI(value),
       getContents: () => this.renderer?.getContents?.() ?? [],
     })

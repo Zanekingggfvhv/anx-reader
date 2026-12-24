@@ -457,8 +457,10 @@ class ExcerptMenuState extends State<ExcerptMenu> {
               compact: true,
               onTap: () {
                 final playerState = epubPlayerKey.currentState;
+                final cfi = widget.annoCfi;
+                final selectedText = widget.annoContent;
+                playerState?.retryMissedTranslations(cfi, selectedText);
                 widget.onClose();
-                playerState?.retryMissedTranslations(widget.annoCfi);
               },
               icon: const Icon(Icons.refresh),
               text: L10n.of(context).contextMenuRetryMissedTranslations,

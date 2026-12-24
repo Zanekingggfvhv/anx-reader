@@ -91,6 +91,23 @@
   "contextMenuSearch": "Search",
   "contextMenuTranslate": "Translate",
   "contextMenuRetryMissedTranslations": "Translate missed",
+  "retryMissedTranslationsNone": "No untranslated paragraphs found",
+  "retryMissedTranslationsDone": "Translated {count} missed paragraphs",
+  "@retryMissedTranslationsDone": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "retryMissedTranslationsFailed": "{count} paragraphs failed to translate",
+  "@retryMissedTranslationsFailed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "contextMenuWriteIdea": "Write Idea",
   "contextMenuDelete": "Delete",
   "contextMenuConfirm": "Confirm",

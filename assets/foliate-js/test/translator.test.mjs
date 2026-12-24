@@ -436,3 +436,133 @@ test('manual retry observes an untracked selected block and uses the selection C
   assert.equal(unusual.querySelector('.translated-text')?.textContent, 'ZH:Unusual missed paragraph')
   assert.equal(bridge.calls.includes('Unusual missed paragraph'), true)
 })
+
+test('manual retry translates the selected paragraph even when it is not visible', async () => {
+  const selected = paragraph('Offscreen selected', 2400)
+  const visibleMissed = paragraph('Visible missed nearby', 40)
+  const bridge = installDom(async text => `ZH:${text}`)
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const doc = makeDocument([visibleMissed, selected])
+  translator.observeDocument(doc)
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  visibleMissed.querySelector('.translated-text').remove()
+  bridge.calls.length = 0
+
+  const result = await translator.retryMissedTranslations({
+    getContents: () => selectionContents(doc, selected.childNodes[0]),
+  })
+
+  assert.equal(selected.querySelector('.translated-text')?.textContent, 'ZH:Offscreen selected')
+  assert.equal(visibleMissed.querySelector('.translated-text')?.textContent, 'ZH:Visible missed nearby')
+  assert.equal(bridge.calls.includes('Offscreen selected'), true)
+  assert.equal(result.translated, 2)
+  assert.equal(result.failed, 0)
+})
+
+test('manual retry finds the long-pressed paragraph from selected text', async () => {
+  const selected = paragraph('Long pressed paragraph', 40)
+  const other = paragraph('Other paragraph', 90)
+  const bridge = installDom(async text => `ZH:${text}`)
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const doc = makeDocument([selected, other])
+  translator.observeDocument(doc)
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  selected.querySelector('.translated-text').remove()
+  other.querySelector('.translated-text').remove()
+  bridge.calls.length = 0
+
+  const result = await translator.retryMissedTranslations({
+    selectedText: 'Long pressed paragraph',
+    getContents: () => [{ index: 0, doc }],
+  })
+
+  assert.equal(selected.querySelector('.translated-text')?.textContent, 'ZH:Long pressed paragraph')
+  assert.equal(other.querySelector('.translated-text')?.textContent, 'ZH:Other paragraph')
+  assert.equal(result.translated, 2)
+})
+
+test('manual retry falls back to nearby siblings when no paragraph is visible', async () => {
+  const before = paragraph('Sibling before', 20)
+  const selected = paragraph('Sibling selected', 70)
+  const after = paragraph('Sibling after', 120)
+  const far = paragraph('Far sibling', 180)
+  for (const item of [before, selected, after, far]) {
+    item.rect = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }
+  }
+  const bridge = installDom(async text => `ZH:${text}`)
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const doc = makeDocument([before, selected, after, far])
+  translator.observeDocument(doc)
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  assert.equal(selected.querySelector('.translated-text'), null)
+  bridge.calls.length = 0
+
+  const result = await translator.retryMissedTranslations({
+    selectedText: 'Sibling selected',
+    getContents: () => [{ index: 0, doc }],
+  })
+
+  assert.equal(before.querySelector('.translated-text')?.textContent, 'ZH:Sibling before')
+  assert.equal(selected.querySelector('.translated-text')?.textContent, 'ZH:Sibling selected')
+  assert.equal(after.querySelector('.translated-text')?.textContent, 'ZH:Sibling after')
+  assert.equal(far.querySelector('.translated-text')?.textContent, 'ZH:Far sibling')
+  assert.equal(result.translated, 4)
+})
+
+test('manual retry shows a loading placeholder and replaces it on success', async () => {
+  const selected = paragraph('Placeholder success', 40)
+  let release
+  let gating = false
+  const gate = new Promise(resolve => { release = resolve })
+  installDom(async text => {
+    if (gating) await gate
+    return `ZH:${text}`
+  })
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const doc = makeDocument([selected])
+  translator.observeDocument(doc)
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  selected.querySelector('.translated-text')?.remove()
+  gating = true
+
+  const retry = translator.retryMissedTranslations({
+    selectedText: 'Placeholder success',
+    getContents: () => [{ index: 0, doc }],
+  })
+  let loading = null
+  for (let i = 0; i < 40 && !loading; i++) {
+    loading = selected.querySelector('.translated-text-loading')
+    if (!loading) await delay(5)
+  }
+  assert.equal(loading?.textContent, '...')
+  release()
+  const result = await retry
+  assert.equal(selected.querySelector('.translated-text-loading'), null)
+  assert.equal(selected.querySelector('.translated-text')?.textContent, 'ZH:Placeholder success')
+  assert.equal(result.translated, 1)
+})
+
+test('manual retry removes the loading placeholder when translation fails', async () => {
+  const selected = paragraph('Placeholder failure', 40)
+  installDom(async () => 'Translation error: temporary')
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const doc = makeDocument([selected])
+  translator.observeDocument(doc)
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  assert.equal(selected.querySelector('.translated-text'), null)
+
+  const result = await translator.retryMissedTranslations({
+    selectedText: 'Placeholder failure',
+    getContents: () => [{ index: 0, doc }],
+  })
+
+  assert.equal(selected.querySelector('.translated-text'), null)
+  assert.equal(selected.querySelector('.translated-text-loading'), null)
+  assert.equal(result.failed, 1)
+  assert.match(result.error, /Translation error/)
+})

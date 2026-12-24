@@ -15,6 +15,8 @@ const MAX_CONCURRENT_TRANSLATIONS = 8
 const VISIBLE_REFRESH_DELAY_MS = 90
 const OBSERVER_ROOT_MARGIN = '240px'
 const QUEUE_VISIBLE_MARGIN = 280
+const TRANSLATE_TIMEOUT_MS = 20000
+const LOADING_PLACEHOLDER = '...'
 const FAILURE_PREFIXES = [
   'error:',
   'translation error:',
@@ -41,11 +43,23 @@ const translate = async (text) => {
   if (typeof handler !== 'function') {
     throw new Error('Translation bridge unavailable')
   }
-  const result = await handler.call(window.flutter_inappwebview, 'translateText', text)
-  if (!isSuccessfulTranslation(result)) {
-    throw new Error(result || `Translation failed: ${text}`)
+  let timeoutId
+  try {
+    const result = await Promise.race([
+      handler.call(window.flutter_inappwebview, 'translateText', text),
+      new Promise((_, reject) => {
+        timeoutId = setTimeout(() => {
+          reject(new Error('Translation timed out'))
+        }, TRANSLATE_TIMEOUT_MS)
+      }),
+    ])
+    if (!isSuccessfulTranslation(result)) {
+      throw new Error(result || `Translation failed: ${text}`)
+    }
+    return result
+  } finally {
+    if (timeoutId != null) clearTimeout(timeoutId)
   }
-  return result
 }
 
 export class Translator {
@@ -347,7 +361,9 @@ export class Translator {
         continue
       }
       this.#activeCount++
-      const task = this.#translateElement(element).finally(() => {
+      const task = this.#translateElement(element).catch(error => {
+        console.warn('Translation failed:', error)
+      }).finally(() => {
         this.#activeCount--
         this.#inFlight.delete(element)
         this.#finishElement(element)
@@ -357,17 +373,60 @@ export class Translator {
     }
   }
 
-  async #translateElement(element) {
-    if (this.#translationMode === TranslationMode.OFF) return
-    if (this.#translatedElements.has(element)) return
+  #sourceText(element) {
+    const stored = this.#translatedElements.get(element)?.originalText
+    if (stored) return stored
+    const parts = []
+    const walk = (node) => {
+      if (!node) return
+      if (node.nodeType === Node.TEXT_NODE) {
+        parts.push(node.__originalContent ?? node.textContent ?? '')
+        return
+      }
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.classList?.contains('translated-text')) return
+        Array.from(node.childNodes || []).forEach(walk)
+      }
+    }
+    Array.from(element?.childNodes || []).forEach(walk)
+    const text = parts.join('').trim()
+    return text || element?.innerText?.trim() || ''
+  }
+
+  #showLoadingPlaceholder(element) {
+    this.#removeTranslationNodes(element)
+    const wrapper = document.createElement('span')
+    wrapper.className = 'translated-text translated-text-loading'
+    wrapper.setAttribute('data-translation-mark', '1')
+    wrapper.style.display = 'block'
+    wrapper.style.marginTop = '0.2em'
+    wrapper.style.opacity = '0.65'
+    wrapper.textContent = LOADING_PLACEHOLDER
+    element.appendChild(wrapper)
+  }
+
+  #removeTranslationNodes(element) {
+    element?.querySelectorAll?.('.translated-text')?.forEach(node => node.remove())
+  }
+
+  async #translateElement(element, { force = false, showPlaceholder = false } = {}) {
+    if (this.#translationMode === TranslationMode.OFF) return false
+    if (!force && this.#translatedElements.has(element)) return true
     
-    const text = element.innerText?.trim()
-    if (!text) return
+    const text = this.#sourceText(element)
+    if (!text) return false
+    if (showPlaceholder) this.#showLoadingPlaceholder(element)
     
     try {
       const translatedText = await translate(text)
-      if (this.#translationMode === TranslationMode.OFF) return
-      if (!isSuccessfulTranslation(translatedText)) return
+      if (this.#translationMode === TranslationMode.OFF) {
+        this.#removeTranslationNodes(element)
+        return false
+      }
+      if (!isSuccessfulTranslation(translatedText)) {
+        this.#removeTranslationNodes(element)
+        return false
+      }
       
       this.#translatedElements.set(element, {
         originalText: text,
@@ -375,16 +434,16 @@ export class Translator {
       })
       
       this.#applyTranslation(element, translatedText)
+      return true
     } catch (error) {
       console.warn('Translation failed:', error)
+      if (showPlaceholder) this.#removeTranslationNodes(element)
+      throw error
     }
   }
 
   #applyTranslation(element, translatedText) {
-    const existingTranslation = element.querySelector('.translated-text')
-    if (existingTranslation) {
-      existingTranslation.remove()
-    }
+    this.#removeTranslationNodes(element)
     
     const wrapper = document.createElement('span')
     wrapper.className = 'translated-text'
@@ -543,7 +602,12 @@ export class Translator {
   }
 
   #hasRenderedTranslation(element) {
-    return Boolean(element?.querySelector?.('.translated-text'))
+    const nodes = element?.querySelectorAll?.('.translated-text') ?? []
+    return Array.from(nodes).some(node => {
+      if (node.classList?.contains('translated-text-loading')) return false
+      const text = node.textContent?.trim() ?? ''
+      return Boolean(text) && isSuccessfulTranslation(text)
+    })
   }
 
   #ensureObserved(element) {
@@ -563,7 +627,44 @@ export class Translator {
     return null
   }
 
-  #resolveSelectedParagraph({ cfi, resolveCfi, getContents } = {}) {
+  #documentBlocks(doc) {
+    if (!doc) return []
+    const blocks = []
+    const tags = new Set(['p', 'div', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+    const walk = (node) => {
+      for (const child of node?.children || []) {
+        if (this.observedElements.has(child) || tags.has(child.tagName?.toLowerCase?.())) {
+          blocks.push(child)
+        }
+        walk(child)
+      }
+    }
+    walk(doc.body || doc.documentElement)
+    this.observedElements.forEach(element => {
+      if (element.ownerDocument === doc && !blocks.includes(element)) blocks.push(element)
+    })
+    return blocks
+  }
+
+  #findBlockBySelectedText(selectedText, getContents) {
+    const needle = String(selectedText ?? '').trim()
+    if (!needle) return null
+    const matches = []
+    for (const item of getContents?.() ?? []) {
+      for (const block of this.#documentBlocks(item?.doc)) {
+        const text = (block.innerText || block.textContent || '').trim()
+        if (text.includes(needle)) matches.push(block)
+      }
+    }
+    matches.sort((a, b) => {
+      const left = (a.innerText || a.textContent || '').trim().length
+      const right = (b.innerText || b.textContent || '').trim().length
+      return left - right
+    })
+    return matches[0] ?? null
+  }
+
+  #resolveSelectedParagraph({ cfi, resolveCfi, getContents, selectedText } = {}) {
     let node = null
     if (cfi && typeof resolveCfi === 'function') {
       try {
@@ -576,47 +677,100 @@ export class Translator {
         console.warn('Could not resolve selection CFI for missed translation:', error)
       }
     }
-    if (!node) {
+    let block = this.#closestTranslatableBlock(node)
+    if (!block) {
       for (const item of getContents?.() ?? []) {
         const selection = item?.doc?.getSelection?.()
         if (selection && !selection.isCollapsed && selection.rangeCount) {
-          node = selection.getRangeAt(0).startContainer
-          break
+          block = this.#closestTranslatableBlock(selection.getRangeAt(0).startContainer)
+          if (block) break
         }
       }
     }
-    return this.#closestTranslatableBlock(node)
+    return block || this.#findBlockBySelectedText(selectedText, getContents)
   }
 
-  #prepareForcedRetry(element) {
-    if (!element || this.#hasRenderedTranslation(element)) return false
-    // Stale in-memory state without a rendered translation must not block retry.
-    this.#translatedElements.delete(element)
-    return true
+  #chapterElements(selected, getContents) {
+    const docs = []
+    if (selected?.ownerDocument) docs.push(selected.ownerDocument)
+    for (const item of getContents?.() ?? []) {
+      if (item?.doc && !docs.includes(item.doc)) docs.push(item.doc)
+    }
+    const elements = []
+    for (const doc of docs) {
+      for (const element of this.#walkTextNodes(doc.body || doc.documentElement)) {
+        if (!elements.includes(element)) elements.push(element)
+      }
+    }
+    if (selected && !elements.includes(selected)) elements.push(selected)
+    return elements
   }
 
-  // Manual retry from the selection menu: force the long-pressed paragraph
-  // first, then sweep visible paragraphs that still have no rendered translation.
+  #nearbyUntranslated(selected, getContents) {
+    const ordered = this.#chapterElements(selected, getContents)
+    const index = Math.max(0, ordered.indexOf(selected))
+    const start = Math.max(0, index - 5)
+    const end = Math.min(ordered.length, index + 11)
+    return ordered.slice(start, end)
+      .filter(element => element !== selected && !this.#hasRenderedTranslation(element))
+  }
+
+  async #runManualTranslations(elements) {
+    const result = { total: elements.length, translated: 0, failed: 0, error: null }
+    let next = 0
+    const workers = Array.from(
+      { length: Math.min(MAX_CONCURRENT_TRANSLATIONS, elements.length) },
+      async () => {
+        while (next < elements.length) {
+          const element = elements[next++]
+          this.#ensureObserved(element)
+          this.#translatedElements.delete(element)
+          try {
+            const ok = await this.#translateElement(element, { force: true, showPlaceholder: true })
+            if (ok) result.translated++
+            else {
+              result.failed++
+              result.error ??= 'Translation failed'
+            }
+          } catch (error) {
+            result.failed++
+            result.error ??= error?.message || String(error)
+          }
+        }
+      },
+    )
+    if (workers.length) await Promise.all(workers)
+    return result
+  }
+
+  // Manual retry from the selection menu. This path never uses the lazy queue,
+  // so offscreen pruning cannot drop the long-pressed paragraph.
   async retryMissedTranslations(options = {}) {
-    if (this.#translationMode === TranslationMode.OFF) return
+    if (this.#translationMode === TranslationMode.OFF) {
+      return { total: 0, translated: 0, failed: 0, error: 'Translation is off' }
+    }
 
     const selected = this.#resolveSelectedParagraph(options)
-    if (selected) this.#ensureObserved(selected)
+    if (selected) {
+      this.#ensureObserved(selected)
+      this.#removeTranslationNodes(selected)
+      this.#translatedElements.delete(selected)
+    }
 
-    const pending = []
-    const visibleMissed = this.#visibleObservedElements(200)
-      .filter(element => element !== selected && this.#prepareForcedRetry(element))
-    const selectedNeedsRetry = selected && this.#prepareForcedRetry(selected)
+    let nearby = this.#visibleObservedElements(200)
+      .filter(element => element !== selected && !this.#hasRenderedTranslation(element))
+    if (!nearby.length && this.observedElements.size > 0 && selected) {
+      nearby = this.#nearbyUntranslated(selected, options.getContents)
+    }
+
     const ordered = [
-      ...(selectedNeedsRetry ? [selected] : []),
-      ...visibleMissed,
+      ...(selected ? [selected] : []),
+      ...nearby,
     ]
-    this.#enqueueVisibleInReadingOrder(ordered)
-    ordered.forEach(element => {
-      const completion = this.#completions.get(element)?.completion
-      if (completion) pending.push(completion)
-    })
-    if (pending.length > 0) await Promise.allSettled(pending)
+    if (!ordered.length) {
+      return { total: 0, translated: 0, failed: 0, error: null }
+    }
+    return this.#runManualTranslations(ordered)
   }
 
   destroy() {
