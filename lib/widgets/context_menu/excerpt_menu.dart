@@ -2,6 +2,7 @@ import 'package:anx_reader/config/shared_preference_provider.dart';
 import 'package:anx_reader/constants/note_annotations.dart';
 import 'package:anx_reader/dao/book_note.dart';
 import 'package:anx_reader/enums/search_display_mode.dart';
+import 'package:anx_reader/enums/translation_mode.dart';
 import 'package:anx_reader/l10n/generated/L10n.dart';
 import 'package:anx_reader/main.dart';
 import 'package:anx_reader/models/book_note.dart';
@@ -445,6 +446,25 @@ class ExcerptMenuState extends State<ExcerptMenu> {
             icon: const Icon(Icons.translate),
             text: L10n.of(context).contextMenuTranslate,
           ),
+          // Retry missed full-text translations for the selection and viewport.
+          // Shown only while this book has full-text translation enabled.
+          if (epubPlayerKey.currentState != null &&
+              Prefs().getBookTranslationMode(
+                    epubPlayerKey.currentState!.widget.book.id,
+                  ) !=
+                  TranslationModeEnum.off)
+            IconAndText(
+              compact: true,
+              onTap: () {
+                final playerState = epubPlayerKey.currentState;
+                final cfi = widget.annoCfi;
+                final selectedText = widget.annoContent;
+                playerState?.retryMissedTranslations(cfi, selectedText);
+                widget.onClose();
+              },
+              icon: const Icon(Icons.refresh),
+              text: L10n.of(context).contextMenuRetryMissedTranslations,
+            ),
           // narrate
           IconAndText(
             compact: true,

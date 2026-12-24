@@ -37,6 +37,7 @@ import 'package:anx_reader/utils/js/convert_dart_color_to_js.dart';
 import 'package:anx_reader/utils/platform_utils.dart';
 import 'package:anx_reader/models/book_note.dart';
 import 'package:anx_reader/utils/log/common.dart';
+import 'package:anx_reader/utils/toast/common.dart';
 import 'package:anx_reader/utils/webView/epub_webview.dart';
 import 'package:anx_reader/utils/webView/epub_webview_controller.dart';
 import 'package:anx_reader/utils/webView/gererate_url.dart';
@@ -143,6 +144,48 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
         reader.view.setTranslationMode('${mode.code}');
       }
       ''');
+  }
+
+  Future<void> retryMissedTranslations(String cfi, String selectedText) async {
+    final encodedCfi = jsonEncode(cfi);
+    final encodedText = jsonEncode(selectedText);
+    try {
+      final result = await webViewController.callAsyncJavaScript(
+        functionBody: '''
+          if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.retryMissedTranslations) {
+            return await reader.view.retryMissedTranslations($encodedCfi, $encodedText);
+          }
+          return { total: 0, translated: 0, failed: 0, error: 'reader unavailable' };
+        ''',
+      );
+      final value = result.value;
+      Map<dynamic, dynamic> map = const <dynamic, dynamic>{};
+      if (value is Map) {
+        map = value;
+      } else if (value is String && value.isNotEmpty) {
+        final decoded = jsonDecode(value);
+        if (decoded is Map) map = decoded;
+      }
+      final total = (map['total'] as num?)?.toInt() ?? 0;
+      final translated = (map['translated'] as num?)?.toInt() ?? 0;
+      final failed = (map['failed'] as num?)?.toInt() ?? 0;
+      final error = map['error']?.toString();
+      final l10n = L10n.of(navigatorKey.currentContext!);
+      if (total == 0) {
+        AnxToast.show(l10n.retryMissedTranslationsNone);
+      } else if (failed > 0) {
+        AnxToast.show(
+          error == null || error.isEmpty
+              ? l10n.retryMissedTranslationsFailed(failed)
+              : '${l10n.retryMissedTranslationsFailed(failed)}\n$error',
+        );
+      } else if (translated > 0) {
+        AnxToast.show(l10n.retryMissedTranslationsDone(translated));
+      }
+    } catch (e) {
+      AnxLog.severe('Retry missed translations failed: $e');
+      AnxToast.show(e.toString());
+    }
   }
 
   Future<void> goToPercentage(double value) async {

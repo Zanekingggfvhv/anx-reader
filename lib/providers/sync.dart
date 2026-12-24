@@ -103,7 +103,6 @@ class Sync extends _$Sync {
     return true;
   }
 
-
   Future<int> _nonDeletedBookCount() async {
     final books = await bookDao.selectNotDeleteBooks();
     return books.length;
@@ -164,9 +163,11 @@ class Sync extends _$Sync {
     final localDbTime = DBHelper.getLatestModTime(localDbPath);
     AnxLog.info('localDbTime: $localDbTime, remoteDbTime: ${remoteDb?.mTime}');
 
+    final remoteTime = remoteDb?.mTime;
     // Less than 5s difference, no sync needed
     if (remoteDb != null &&
-        localDbTime.difference(remoteDb.mTime!).inSeconds.abs() < 5) {
+        remoteTime != null &&
+        localDbTime.difference(remoteTime).inSeconds.abs() < 5) {
       return null;
     }
 
@@ -178,13 +179,11 @@ class Sync extends _$Sync {
     }
 
     if (requestedDirection == SyncDirection.both) {
-      if (Prefs().lastUploadBookDate == null ||
-          Prefs()
-                  .lastUploadBookDate!
-                  .difference(remoteDb.mTime!)
-                  .inSeconds
-                  .abs() >
-              5) {
+      final lastUpload = Prefs().lastUploadBookDate;
+      final remoteTimeChanged = lastUpload == null ||
+          remoteTime == null ||
+          lastUpload.difference(remoteTime).inSeconds.abs() > 5;
+      if (remoteTimeChanged) {
         final choice = await _showSyncDirectionDialog(localDb, remoteDb);
         return choice == null ? null : (direction: choice, remote: remoteDb);
       }
@@ -434,18 +433,13 @@ class Sync extends _$Sync {
     final localDbPath = join(databasePath, 'app_database.db');
     io.File localDb = io.File(localDbPath);
 
-    RemoteFile? uploaded;
     try {
       switch (direction) {
         case SyncDirection.upload:
           if (await _rejectEmptyLibraryUploadIfNeeded()) {
             return false;
           }
-          uploaded = await _uploadDatabase(
-            client,
-            'anx/$remoteDbFileName',
-            remoteDb,
-          );
+          await _uploadDatabaseSnapshot('anx/$remoteDbFileName');
           break;
 
         case SyncDirection.download:
@@ -480,15 +474,12 @@ class Sync extends _$Sync {
 
         case SyncDirection.both:
           if (remoteDb == null ||
+              remoteDb.mTime == null ||
               remoteDb.mTime!.isBefore(localDb.lastModifiedSync())) {
             if (await _rejectEmptyLibraryUploadIfNeeded()) {
               return false;
             }
-            uploaded = await _uploadDatabase(
-              client,
-              'anx/$remoteDbFileName',
-              remoteDb,
-            );
+            await _uploadDatabaseSnapshot('anx/$remoteDbFileName');
           } else if (remoteDb.mTime!.isAfter(localDb.lastModifiedSync())) {
             // Use safe database download method
             final result = await DatabaseSyncManager.safeDownloadDatabase(
@@ -517,8 +508,7 @@ class Sync extends _$Sync {
       }
 
       // Update last sync time
-      final newRemoteDb =
-          uploaded ?? await client.readProps('anx/$remoteDbFileName');
+      final newRemoteDb = await client.readProps('anx/$remoteDbFileName');
       if (newRemoteDb != null) {
         Prefs().lastUploadBookDate = newRemoteDb.mTime;
       }
@@ -529,33 +519,16 @@ class Sync extends _$Sync {
     }
   }
 
-  Future<RemoteFile> _uploadDatabase(
-      SyncClientBase client, String path, RemoteFile? expected) async {
-    final snapshot = io.File(await DBHelper.prepareUploadSnapshot());
+  Future<void> _uploadDatabaseSnapshot(String remotePath) async {
+    // Use VACUUM INTO to create a snapshot, avoiding database locking/closing
+    final snapshotPath = await DBHelper.prepareUploadSnapshot();
     try {
-      changeState(state.copyWith(
-        direction: SyncDirection.upload,
-        fileName: basename(path),
-      ));
-      ref.read(syncStatusProvider.notifier).addUploading(path);
-      try {
-        return await client.uploadDatabase(
-          snapshot.path,
-          path,
-          expected: expected,
-          onProgress: (sent, total) {
-            changeState(state.copyWith(
-              isSyncing: true,
-              count: sent,
-              total: total,
-            ));
-          },
-        );
-      } finally {
-        ref.read(syncStatusProvider.notifier).removeUploading(path);
-      }
+      await uploadFile(snapshotPath, remotePath);
     } finally {
-      if (await snapshot.exists()) await snapshot.delete();
+      final snapshotFile = io.File(snapshotPath);
+      if (await snapshotFile.exists()) {
+        await snapshotFile.delete();
+      }
     }
   }
 

@@ -117,6 +117,7 @@ export class View extends HTMLElement {
       e.detail.attach(this.#createOverlayer(e.detail)))
     this.renderer.open(book)
     this.#root.append(this.renderer)
+    this.#bindTranslationScrollContainer()
 
     if (book.sections.some(section => section.mediaOverlay)) {
       book.media.activeClass ||= '-epub-media-overlay-active'
@@ -193,6 +194,15 @@ export class View extends HTMLElement {
       this.#lastCfi = cfi
       this.#emit('relocate', this.lastLocation)
     }
+
+    this.#translator.scheduleVisibleRefresh()
+  }
+
+  #bindTranslationScrollContainer() {
+    const shadow = this.renderer?.shadowRoot
+    const container = shadow?.getElementById?.('container')
+      ?? shadow?.querySelector?.('#container, .scroller')
+    this.#translator.bindScrollContainer(container)
   }
 
   #onLoad({ doc, index }) {
@@ -207,6 +217,7 @@ export class View extends HTMLElement {
     
     // Start translation observation for this document
     this.#translator.observeDocument(doc)
+    this.#translator.scheduleVisibleRefresh()
     
     this.#emit('load', { doc, index })
   }
@@ -624,6 +635,15 @@ export class View extends HTMLElement {
   
   clearTranslations() {
     this.#translator.clearTranslations()
+  }
+
+  retryMissedTranslations(cfi, selectedText) {
+    return this.#translator.retryMissedTranslations({
+      cfi,
+      selectedText,
+      resolveCfi: value => this.resolveCFI(value),
+      getContents: () => this.renderer?.getContents?.() ?? [],
+    })
   }
 }
 
