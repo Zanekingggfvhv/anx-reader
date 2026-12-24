@@ -11,7 +11,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   final executable = Platform.environment['ANX_TEST_RCLONE'];
   test(
-    'rclone: first publish and locked replace round trip real SQLite',
+    'rclone: replace database upload round trip real SQLite',
     () async {
       final temp = await Directory.systemTemp.createTemp(
         'anx-rclone-snapshot-',
@@ -73,17 +73,10 @@ void main() {
       }
 
       final first = await snapshot('old.db', 'old fixture');
-      await client.uploadDatabase(first, path, expected: null);
-      final expected = await client.readProps(path);
-      expect(expected!.eTag, startsWith('"'));
-      final expectedByOther = await other.readProps(path);
+      await client.uploadFile(first, path);
+      expect(await client.readProps(path), isNotNull);
       final second = await snapshot('new.db', 'new fixture');
-      await client.uploadDatabase(second, path, expected: expected);
-      final third = await snapshot('third.db', 'stale second client');
-      await expectLater(
-        other.uploadDatabase(third, path, expected: expectedByOther),
-        throwsStateError,
-      );
+      await client.uploadFile(second, path);
 
       final roundTrip = p.join(temp.path, 'roundtrip.db');
       await client.downloadFile(path, roundTrip);

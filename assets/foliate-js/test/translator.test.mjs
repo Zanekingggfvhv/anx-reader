@@ -104,6 +104,7 @@ function installDom(handler) {
     constructor(callback) {
       this.callback = callback
       this.targets = new Set()
+      globalThis.__lastObserver = this
     }
     observe(target) { this.targets.add(target) }
     disconnect() { this.targets.clear() }
@@ -119,12 +120,12 @@ function installDom(handler) {
   return bridge
 }
 
-function makeDocument(paragraphs) {
+function makeDocument(paragraphs, defaultView = globalThis.window) {
   const body = new FakeElement('body', '', rect(0, 800))
   const doc = {
     body,
     documentElement: body,
-    defaultView: globalThis.window,
+    defaultView,
     contains: node => paragraphs.includes(node) || node === body,
     createElement(tagName) {
       return new FakeElement(tagName, '', rect(0, 0))
@@ -137,6 +138,41 @@ function makeDocument(paragraphs) {
     body.appendChild(item)
   }
   return doc
+}
+
+function makeIframeDocument(paragraphs, { frameTop = 0, iframeHeight = 4000 } = {}) {
+  const frame = {
+    ownerDocument: { defaultView: globalThis.window },
+    getBoundingClientRect() {
+      return {
+        top: frameTop,
+        bottom: frameTop + 800,
+        left: 0,
+        right: 400,
+        width: 400,
+        height: 800,
+      }
+    },
+  }
+  const view = {
+    innerWidth: 400,
+    innerHeight: iframeHeight,
+    frameElement: frame,
+  }
+  return makeDocument(paragraphs, view)
+}
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function fakeScroller() {
+  const listeners = new Map()
+  return {
+    addEventListener(type, handler) { listeners.set(type, handler) },
+    removeEventListener(type) { listeners.delete(type) },
+    scroll() { listeners.get('scroll')?.() },
+  }
 }
 
 async function loadTranslator() {
@@ -219,4 +255,108 @@ test('repeated source text reuses the bridge cache contract', async () => {
   assert.equal(restored.querySelector('.translated-text')?.textContent, 'ZH:Cached paragraph')
   assert.equal(cache.size, 1)
   assert.equal(bridge.calls.length, 2)
+})
+
+test('scrolled iframe visibility uses the top-level viewport, not iframe height', async () => {
+  const onScreen = paragraph('On screen paragraph', 40)
+  const belowFold = paragraph('Below fold paragraph', 2000)
+  const bridge = installDom(async text => `ZH:${text}`)
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  translator.observeDocument(makeIframeDocument([onScreen, belowFold], {
+    frameTop: 0,
+    iframeHeight: 4000,
+  }))
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  await translator.refreshVisibleTranslations()
+
+  assert.equal(onScreen.querySelector('.translated-text')?.textContent, 'ZH:On screen paragraph')
+  assert.equal(belowFold.querySelector('.translated-text'), null)
+  assert.deepEqual(bridge.calls, ['On screen paragraph'])
+})
+
+test('iframe offset can hide a locally on-screen paragraph', async () => {
+  const local = paragraph('Offset paragraph', 20)
+  installDom(async text => `ZH:${text}`)
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  translator.observeDocument(makeIframeDocument([local], { frameTop: 900, iframeHeight: 4000 }))
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  await translator.refreshVisibleTranslations()
+  assert.equal(local.querySelector('.translated-text'), null)
+})
+
+test('fast scroll prunes off-screen queued items and translates them on reentry', async () => {
+  const items = Array.from({ length: 10 }, (_, index) =>
+    paragraph(`Queued ${index}`, 20 + index * 50))
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const started = []
+  installDom(async text => {
+    started.push(text)
+    await gate
+    return `ZH:${text}`
+  })
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  translator.observeDocument(makeDocument(items))
+  const enabling = translator.setTranslationMode(TranslationMode.BILINGUAL)
+  while (started.length < 8) await delay(5)
+  items[8].rect = rect(2400)
+  items[9].rect = rect(2500)
+  release()
+  await enabling
+
+  assert.equal(items[0].querySelector('.translated-text')?.textContent, 'ZH:Queued 0')
+  assert.equal(items[7].querySelector('.translated-text')?.textContent, 'ZH:Queued 7')
+  assert.equal(items[8].querySelector('.translated-text'), null)
+  assert.equal(items[9].querySelector('.translated-text'), null)
+
+  items[8].rect = rect(20)
+  items[9].rect = rect(80)
+  await translator.refreshVisibleTranslations()
+  assert.equal(items[8].querySelector('.translated-text')?.textContent, 'ZH:Queued 8')
+  assert.equal(items[9].querySelector('.translated-text')?.textContent, 'ZH:Queued 9')
+})
+
+test('scroll settle rescans and translates every currently visible paragraph', async () => {
+  const first = paragraph('First visible', 20)
+  const second = paragraph('Second visible', 2400)
+  const bridge = installDom(async text => `ZH:${text}`)
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const scroller = fakeScroller()
+  translator.bindScrollContainer(scroller)
+  translator.observeDocument(makeDocument([first, second]))
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  assert.equal(first.querySelector('.translated-text')?.textContent, 'ZH:First visible')
+  assert.equal(second.querySelector('.translated-text'), null)
+
+  second.rect = rect(80)
+  scroller.scroll()
+  await delay(150)
+  assert.equal(second.querySelector('.translated-text')?.textContent, 'ZH:Second visible')
+  assert.deepEqual(bridge.calls, ['First visible', 'Second visible'])
+})
+
+test('reentering a previously scrolled-past paragraph translates it', async () => {
+  const current = paragraph('Current paragraph', 20)
+  const skipped = paragraph('Skipped paragraph', 2400)
+  installDom(async text => `ZH:${text}`)
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const scroller = fakeScroller()
+  translator.bindScrollContainer(scroller)
+  translator.observeDocument(makeIframeDocument([current, skipped], {
+    frameTop: 0,
+    iframeHeight: 4000,
+  }))
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  assert.equal(skipped.querySelector('.translated-text'), null)
+
+  current.rect = rect(-900)
+  skipped.rect = rect(40)
+  scroller.scroll()
+  await delay(150)
+  assert.equal(skipped.querySelector('.translated-text')?.textContent, 'ZH:Skipped paragraph')
 })

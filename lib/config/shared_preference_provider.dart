@@ -1369,21 +1369,6 @@ class Prefs extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// SHA-256 of the remote database after the last successful sync.
-  /// Used when WebDAV does not provide a strong ETag.
-  String? get lastSyncedRemoteDbHash {
-    return prefs.getString('lastSyncedRemoteDbHash');
-  }
-
-  set lastSyncedRemoteDbHash(String? hash) {
-    if (hash == null || hash.isEmpty) {
-      prefs.remove('lastSyncedRemoteDbHash');
-    } else {
-      prefs.setString('lastSyncedRemoteDbHash', hash);
-    }
-    notifyListeners();
-  }
-
   int get lastServerPort {
     return prefs.getInt('lastServerPort') ?? 0;
   }

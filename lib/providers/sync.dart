@@ -12,7 +12,6 @@ import 'package:anx_reader/providers/sync_status.dart';
 import 'package:anx_reader/providers/tb_groups.dart';
 import 'package:anx_reader/service/sync/sync_client_factory.dart';
 import 'package:anx_reader/service/sync/sync_client_base.dart';
-import 'package:anx_reader/service/sync/webdav_client.dart';
 import 'package:anx_reader/service/database_sync_manager.dart';
 import 'package:anx_reader/dao/database.dart';
 import 'package:anx_reader/utils/get_path/databases_path.dart';
@@ -164,24 +163,10 @@ class Sync extends _$Sync {
     final localDbTime = DBHelper.getLatestModTime(localDbPath);
     AnxLog.info('localDbTime: $localDbTime, remoteDbTime: ${remoteDb?.mTime}');
 
-    var remoteHashChanged = false;
-    if (client is WebdavClient &&
-        remoteDb != null &&
-        !WebdavClient.isStrongDatabaseETag(remoteDb.eTag)) {
-      final remoteHash =
-          await client.hashRemoteDatabase('anx/$remoteDbFileName');
-      final lastHash = Prefs().lastSyncedRemoteDbHash;
-      remoteHashChanged = lastHash != null && lastHash != remoteHash;
-      AnxLog.info(
-        'WebDAV remote database hash fallback: changed=$remoteHashChanged',
-      );
-    }
-
     final remoteTime = remoteDb?.mTime;
-    // Less than 5s difference, no sync needed unless the content hash moved.
+    // Less than 5s difference, no sync needed
     if (remoteDb != null &&
         remoteTime != null &&
-        !remoteHashChanged &&
         localDbTime.difference(remoteTime).inSeconds.abs() < 5) {
       return null;
     }
@@ -198,7 +183,7 @@ class Sync extends _$Sync {
       final remoteTimeChanged = lastUpload == null ||
           remoteTime == null ||
           lastUpload.difference(remoteTime).inSeconds.abs() > 5;
-      if (remoteTimeChanged || remoteHashChanged) {
+      if (remoteTimeChanged) {
         final choice = await _showSyncDirectionDialog(localDb, remoteDb);
         return choice == null ? null : (direction: choice, remote: remoteDb);
       }
@@ -448,18 +433,13 @@ class Sync extends _$Sync {
     final localDbPath = join(databasePath, 'app_database.db');
     io.File localDb = io.File(localDbPath);
 
-    RemoteFile? uploaded;
     try {
       switch (direction) {
         case SyncDirection.upload:
           if (await _rejectEmptyLibraryUploadIfNeeded()) {
             return false;
           }
-          uploaded = await _uploadDatabase(
-            client,
-            'anx/$remoteDbFileName',
-            remoteDb,
-          );
+          await _uploadDatabaseSnapshot('anx/$remoteDbFileName');
           break;
 
         case SyncDirection.download:
@@ -499,11 +479,7 @@ class Sync extends _$Sync {
             if (await _rejectEmptyLibraryUploadIfNeeded()) {
               return false;
             }
-            uploaded = await _uploadDatabase(
-              client,
-              'anx/$remoteDbFileName',
-              remoteDb,
-            );
+            await _uploadDatabaseSnapshot('anx/$remoteDbFileName');
           } else if (remoteDb.mTime!.isAfter(localDb.lastModifiedSync())) {
             // Use safe database download method
             final result = await DatabaseSyncManager.safeDownloadDatabase(
@@ -532,18 +508,9 @@ class Sync extends _$Sync {
       }
 
       // Update last sync time
-      final newRemoteDb =
-          uploaded ?? await client.readProps('anx/$remoteDbFileName');
+      final newRemoteDb = await client.readProps('anx/$remoteDbFileName');
       if (newRemoteDb != null) {
         Prefs().lastUploadBookDate = newRemoteDb.mTime;
-      }
-      if (client is WebdavClient) {
-        try {
-          Prefs().lastSyncedRemoteDbHash =
-              await client.hashRemoteDatabase('anx/$remoteDbFileName');
-        } catch (e) {
-          AnxLog.warning('Failed to record remote database hash: $e');
-        }
       }
       return true;
     } catch (e) {
@@ -552,33 +519,16 @@ class Sync extends _$Sync {
     }
   }
 
-  Future<RemoteFile> _uploadDatabase(
-      SyncClientBase client, String path, RemoteFile? expected) async {
-    final snapshot = io.File(await DBHelper.prepareUploadSnapshot());
+  Future<void> _uploadDatabaseSnapshot(String remotePath) async {
+    // Use VACUUM INTO to create a snapshot, avoiding database locking/closing
+    final snapshotPath = await DBHelper.prepareUploadSnapshot();
     try {
-      changeState(state.copyWith(
-        direction: SyncDirection.upload,
-        fileName: basename(path),
-      ));
-      ref.read(syncStatusProvider.notifier).addUploading(path);
-      try {
-        return await client.uploadDatabase(
-          snapshot.path,
-          path,
-          expected: expected,
-          onProgress: (sent, total) {
-            changeState(state.copyWith(
-              isSyncing: true,
-              count: sent,
-              total: total,
-            ));
-          },
-        );
-      } finally {
-        ref.read(syncStatusProvider.notifier).removeUploading(path);
-      }
+      await uploadFile(snapshotPath, remotePath);
     } finally {
-      if (await snapshot.exists()) await snapshot.delete();
+      final snapshotFile = io.File(snapshotPath);
+      if (await snapshotFile.exists()) {
+        await snapshotFile.delete();
+      }
     }
   }
 

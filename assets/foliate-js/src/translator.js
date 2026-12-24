@@ -11,8 +11,10 @@ if (typeof window !== 'undefined') {
   window.TranslationMode = TranslationMode
 }
 
-const MAX_CONCURRENT_TRANSLATIONS = 4
-const VISIBLE_REFRESH_DELAY_MS = 200
+const MAX_CONCURRENT_TRANSLATIONS = 8
+const VISIBLE_REFRESH_DELAY_MS = 90
+const OBSERVER_ROOT_MARGIN = '240px'
+const QUEUE_VISIBLE_MARGIN = 280
 const FAILURE_PREFIXES = [
   'error:',
   'translation error:',
@@ -57,22 +59,28 @@ export class Translator {
   #completions = new WeakMap()
   #activeCount = 0
   #refreshTimer = null
+  #scrollContainer = null
+  #scrollHandler = null
   
   constructor() {
     this.#initializeObserver()
   }
 
   #initializeObserver() {
+    // Keep a single parent-document observer so intersection is measured
+    // against the top-level viewport, including chapter iframes in scrolled flow.
+    // A modest rootMargin avoids flooding the queue during fast vertical flicks.
     this.#observer = new IntersectionObserver(
       (entries) => {
         entries.forEach(entry => {
-          if (entry.isIntersecting) {
+          if (entry.isIntersecting &&
+              this.#isElementVisible(entry.target, QUEUE_VISIBLE_MARGIN)) {
             this.#enqueueElement(entry.target, false)
           }
         })
       },
       {
-        rootMargin: '1280px',
+        rootMargin: OBSERVER_ROOT_MARGIN,
         threshold: 0
       }
     )
@@ -135,8 +143,19 @@ export class Translator {
     }
   }
 
-  // Called after page turns or scroll settle so missed observer callbacks
-  // cannot leave visible paragraphs in the original language.
+  bindScrollContainer(container) {
+    if (this.#scrollContainer && this.#scrollHandler) {
+      this.#scrollContainer.removeEventListener('scroll', this.#scrollHandler)
+    }
+    this.#scrollContainer = container || null
+    this.#scrollHandler = null
+    if (!this.#scrollContainer) return
+    this.#scrollHandler = () => this.scheduleVisibleRefresh()
+    this.#scrollContainer.addEventListener('scroll', this.#scrollHandler, { passive: true })
+  }
+
+  // Called after page turns, section loads, or scroll settle so missed
+  // observer callbacks cannot leave visible paragraphs in the original language.
   scheduleVisibleRefresh() {
     if (this.#translationMode === TranslationMode.OFF) return
     this.#clearRefreshTimer()
@@ -220,17 +239,45 @@ export class Translator {
     return elements
   }
 
+  #projectRectToTopWindow(element) {
+    const rect = element.getBoundingClientRect?.()
+    if (!rect) return null
+    let top = rect.top
+    let left = rect.left
+    let bottom = rect.bottom
+    let right = rect.right
+    let win = element.ownerDocument?.defaultView
+    const seen = new Set()
+    while (win?.frameElement && !seen.has(win)) {
+      seen.add(win)
+      const frameRect = win.frameElement.getBoundingClientRect?.()
+      if (!frameRect) break
+      top += frameRect.top
+      left += frameRect.left
+      bottom += frameRect.top
+      right += frameRect.left
+      win = win.frameElement.ownerDocument?.defaultView
+    }
+    return {
+      top,
+      left,
+      bottom,
+      right,
+      width: rect.width,
+      height: rect.height,
+    }
+  }
+
   #isElementVisible(element, margin = 0) {
     if (!element?.isConnected && element?.ownerDocument) {
       // Detached nodes from a recycled iframe should not be treated as visible.
       if (!element.ownerDocument.contains?.(element)) return false
     }
-    const rect = element.getBoundingClientRect?.()
+    const rect = this.#projectRectToTopWindow(element)
     if (!rect) return false
     if (rect.width === 0 && rect.height === 0) return false
-    const view = element.ownerDocument?.defaultView || window
-    const width = view.innerWidth || window.innerWidth || 0
-    const height = view.innerHeight || window.innerHeight || 0
+    const width = window.innerWidth || 0
+    const height = window.innerHeight || 0
     return rect.bottom > -margin &&
       rect.top < height + margin &&
       rect.right > -margin &&
@@ -250,17 +297,52 @@ export class Translator {
     this.#pumpQueue()
   }
 
+  #enqueueVisibleInReadingOrder(elements) {
+    const fresh = []
+    for (const element of elements) {
+      if (this.#translationMode === TranslationMode.OFF) break
+      if (!element || this.#translatedElements.has(element)) continue
+      if (this.#inFlight.has(element) || this.#queued.has(element)) continue
+      this.#queued.add(element)
+      let resolve
+      const completion = new Promise(r => { resolve = r })
+      this.#completions.set(element, { completion, resolve })
+      fresh.push(element)
+    }
+    if (fresh.length) this.#queue = [...fresh, ...this.#queue]
+    this.#pumpQueue()
+  }
+
   #finishElement(element) {
     const pending = this.#completions.get(element)
     pending?.resolve()
     this.#completions.delete(element)
   }
 
+  #pruneOffscreenQueue(margin = QUEUE_VISIBLE_MARGIN) {
+    if (!this.#queue.length) return
+    const kept = []
+    for (const element of this.#queue) {
+      if (this.#isElementVisible(element, margin)) {
+        kept.push(element)
+        continue
+      }
+      this.#queued.delete(element)
+      this.#finishElement(element)
+    }
+    this.#queue = kept
+  }
+
   #pumpQueue() {
+    this.#pruneOffscreenQueue()
     while (this.#activeCount < MAX_CONCURRENT_TRANSLATIONS && this.#queue.length) {
       const element = this.#queue.shift()
       this.#queued.delete(element)
       if (!element || this.#translatedElements.has(element) || this.#inFlight.has(element)) {
+        this.#finishElement(element)
+        continue
+      }
+      if (!this.#isElementVisible(element, QUEUE_VISIBLE_MARGIN)) {
         this.#finishElement(element)
         continue
       }
@@ -395,23 +477,38 @@ export class Translator {
     element.classList.remove('translation-source-hidden')
   }
 
+  #visibleObservedElements() {
+    const visible = []
+    this.observedElements.forEach(element => {
+      if (this.#isElementVisible(element)) visible.push(element)
+    })
+    visible.sort((a, b) => {
+      const topA = this.#projectRectToTopWindow(a)?.top ?? 0
+      const topB = this.#projectRectToTopWindow(b)?.top ?? 0
+      return topA - topB
+    })
+    return visible
+  }
+
   async #forceTranslateVisibleElements() {
     if (this.#translationMode === TranslationMode.OFF) return
 
-    const pending = []
-    
-    this.observedElements.forEach(element => {
-      if (!this.#isElementVisible(element)) return
+    this.#pruneOffscreenQueue()
 
+    const pending = []
+    const visible = this.#visibleObservedElements()
+    visible.forEach(element => {
       if (this.#translatedElements.has(element)) {
         const translationWrapper = element.querySelector('.translated-text')
         if (translationWrapper) {
           this.#updateElementDisplay(element, translationWrapper)
         }
-        return
       }
-
-      this.#enqueueElement(element, true)
+    })
+    this.#enqueueVisibleInReadingOrder(
+      visible.filter(element => !this.#translatedElements.has(element))
+    )
+    visible.forEach(element => {
       const completion = this.#completions.get(element)?.completion
       if (completion) pending.push(completion)
     })
@@ -422,11 +519,12 @@ export class Translator {
 
     // A failed in-flight request leaves the element unmarked. Retry once
     // more for anything still visible and unfinished after this pass.
+    this.#pruneOffscreenQueue()
+    const retryVisible = this.#visibleObservedElements()
+      .filter(element => !this.#translatedElements.has(element))
+    this.#enqueueVisibleInReadingOrder(retryVisible)
     const retry = []
-    this.observedElements.forEach(element => {
-      if (!this.#isElementVisible(element)) return
-      if (this.#translatedElements.has(element)) return
-      this.#enqueueElement(element, true)
+    retryVisible.forEach(element => {
       const completion = this.#completions.get(element)?.completion
       if (completion) retry.push(completion)
     })
@@ -445,6 +543,7 @@ export class Translator {
   }
 
   destroy() {
+    this.bindScrollContainer(null)
     this.clearTranslations()
     this.#observer = null
   }

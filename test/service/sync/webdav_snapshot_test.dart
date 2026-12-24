@@ -15,15 +15,10 @@ void main() {
   const next = [4, 5, 6, 7];
   late WebdavClient client;
   late File snapshot;
-  late String base;
   late Map<String, List<int>> files;
   late Set<String> dirs;
-  late Map<String, String> locks;
   late List<String> requests;
-  late List<String?> liveConditions;
-  late String tag;
   late String failure;
-  late int lockId;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -33,18 +28,14 @@ void main() {
       sentinel: [99],
     };
     dirs = {parent};
-    locks = {};
     requests = [];
-    liveConditions = [];
-    lockId = 0;
-    tag = '"v1"';
     failure = '';
     final dir = await Directory.systemTemp.createTemp('anx-snapshot-');
     addTearDown(() => dir.delete(recursive: true));
     snapshot = await File('${dir.path}/test.db').writeAsBytes(next);
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
-    base = 'http://127.0.0.1:${server.port}/dav';
+    final base = 'http://127.0.0.1:${server.port}/dav';
     client = WebdavClient(url: '$base/', username: '', password: '');
     server.listen((request) async {
       final key = request.uri.path.replaceFirst(RegExp(r'/+$'), '');
@@ -55,34 +46,13 @@ void main() {
         (bytes, chunk) => bytes..addAll(chunk),
       );
       switch (request.method) {
-        case 'MKCOL':
-          if (failure == 'collection-collision') {
-            dirs.add(key);
-            files['$key/foreign'] = [88];
-            response.statusCode = 405;
-          } else {
-            response.statusCode = dirs.add(key) ? 201 : 405;
-          }
+        case 'OPTIONS':
+          response.statusCode = 200;
         case 'PUT':
-          if (request.headers.value('if-none-match') != '*') {
-            response.statusCode = 400;
-          } else if (files.containsKey(key)) {
-            response.statusCode = 412;
-          } else if (key.endsWith('/snapshot.db') && failure == 'full') {
-            files[key] = [0];
-            response.statusCode = 507;
-          } else {
-            files[key] = key.endsWith('/snapshot.db') && failure == 'tampered'
-                ? List<int>.filled(body.length, 0)
-                : body;
-            response.statusCode = 201;
-          }
+          files[key] = body;
+          response.statusCode = 201;
         case 'GET':
-          if (failure == 'keep-unexpected-child') {
-            files['${key.substring(0, key.lastIndexOf('/'))}/foreign'] = [88];
-          }
-          final bytes =
-              failure == 'keep-unexpected-child' ? [0, 0, 0, 0] : files[key];
+          final bytes = files[key];
           response.statusCode = bytes == null ? 404 : 200;
           if (bytes != null) response.add(bytes);
         case 'PROPFIND':
@@ -93,92 +63,19 @@ void main() {
           }
           response.statusCode = 207;
           response.headers.contentType = ContentType('application', 'xml');
-          final depth = request.headers.value('depth');
-          final paths = [
-            key,
-            if (dirs.contains(key) && depth == '1')
-              ...files.keys.where(
-                (p) =>
-                    p.startsWith('$key/') &&
-                    !p.substring(key.length + 1).contains('/'),
-              ),
-          ];
-          response.write('<D:multistatus xmlns:D="DAV:">');
-          for (final href in paths) {
-            response.write(
-              '<D:response><D:href>$href${dirs.contains(href) ? '/' : ''}'
-              '</D:href><D:propstat><D:prop>'
-              '<D:resourcetype>${dirs.contains(href) ? '<D:collection/>' : ''}</D:resourcetype>'
-              '<D:getcontentlength>${files[href]?.length ?? 0}</D:getcontentlength>'
-              '<D:getlastmodified>Sat, 12 Dec 2026 01:00:00 GMT</D:getlastmodified>'
-              '<D:getetag>${href == live ? tag : '"stage"'}</D:getetag>'
-              '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>',
-            );
-          }
-          response.write('</D:multistatus>');
-        case 'LOCK':
-          if (failure == 'no-lock' ||
-              (failure == 'no-parent-lock' && key == parent) ||
-              request.headers.value('depth') != 'infinity') {
-            response.statusCode = 405;
-          } else {
-            final token = '<opaquelocktoken:${++lockId}>';
-            locks[key] = token;
-            response.headers.set('lock-token', token);
-            response.headers.set('timeout',
-                failure == 'unbounded-lock' ? 'Infinite' : 'Second-120');
-            response.statusCode = 200;
-            if (key == parent && failure == 'newer-under-lock') {
-              tag = '"v2"';
-              files[live] = [9, 8, 7];
-            }
-          }
-        case 'UNLOCK':
-          response.statusCode =
-              locks[key] == request.headers.value('lock-token') ? 204 : 412;
-          if (response.statusCode == 204) locks.remove(key);
-        case 'MOVE':
-          final dest = Uri.parse(request.headers.value('destination')!).path;
-          final overwrite = request.headers.value('overwrite');
-          final condition = request.headers.value('if');
-          if (dest == live) liveConditions.add(condition);
-          final relevant = locks.entries
-              .where(
-                (entry) =>
-                    dest.startsWith('${entry.key}/') ||
-                    key.startsWith('${entry.key}/'),
-              )
-              .toList();
-          final sourceUrl = '$base${key.substring(4)}';
-          final targetUrl = '$base${dest.substring(4)}';
-          if (failure == 'move-rejected' && dest == live) {
-            response.statusCode = 507;
-          } else if (relevant.isNotEmpty &&
-              failure != 'lock-ignored' &&
-              !relevant.any(
-                (entry) =>
-                    condition ==
-                    '<$sourceUrl> (${entry.value}) <$targetUrl> (${entry.value})',
-              )) {
-            response.statusCode = condition == null ? 423 : 412;
-          } else if (relevant.isEmpty &&
-              condition != null &&
-              failure != 'stale-lock-ignored') {
-            response.statusCode = 412;
-          } else if (files.containsKey(dest) &&
-              overwrite == 'F' &&
-              failure != 'overwrite-ignored') {
-            response.statusCode = 412;
-          } else {
-            final existed = files.containsKey(dest);
-            final moved = files.remove(key);
-            if (moved == null) {
-              response.statusCode = 404;
-            } else {
-              files[dest] = moved;
-              response.statusCode = existed ? 204 : 201;
-            }
-          }
+          response.write(
+            '<D:multistatus xmlns:D="DAV:">'
+            '<D:response><D:href>$key${dirs.contains(key) ? '/' : ''}'
+            '</D:href><D:propstat><D:prop>'
+            '<D:resourcetype>${dirs.contains(key) ? '<D:collection/>' : ''}</D:resourcetype>'
+            '<D:getcontentlength>${files[key]?.length ?? 0}</D:getcontentlength>'
+            '<D:getlastmodified>Sat, 12 Dec 2026 01:00:00 GMT</D:getlastmodified>'
+            '<D:getetag>"v1"</D:getetag>'
+            '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>'
+            '</D:multistatus>',
+          );
+        case 'MKCOL':
+          response.statusCode = dirs.add(key) ? 201 : 405;
         case 'DELETE':
           files.remove(key);
           dirs.remove(key);
@@ -191,149 +88,31 @@ void main() {
   });
 
   tearDown(() {
-    expect(requests, isNot(contains('DELETE $live')));
-    expect(requests, isNot(contains('PUT $live')));
     expect(files[sentinel], [99]);
-    expect(locks, isEmpty);
   });
 
-  test(
-    'publishes first snapshot via create-only MOVE; a repeat preserves it',
-    () async {
-      files.remove(live);
-      await client.uploadDatabase(snapshot.path, path, expected: null);
-      expect(files[live], next);
-      expect(liveConditions, [null]);
-      await expectLater(
-        client.uploadDatabase(snapshot.path, path, expected: null),
-        throwsStateError,
-      );
-      expect(files, {
-        live: next,
-        sentinel: [99],
-      });
-      expect(dirs, {parent});
-    },
-  );
-
-  test('existing snapshot uses parent lock token on both MOVE URLs', () async {
-    final old = await client.readProps(path);
-    await client.uploadDatabase(snapshot.path, path, expected: old);
-    expect(files, {
-      live: next,
-      sentinel: [99],
-    });
-    expect(dirs, {parent});
-    expect(
-      liveConditions.single,
-      allOf(
-        contains('/snapshot.db> (<opaquelocktoken:2>)'),
-        contains('/$path> (<opaquelocktoken:2>)'),
-      ),
-    );
-    expect(requests, contains('UNLOCK $parent'));
-  });
-
-  for (final mode in [
-    'full',
-    'tampered',
-    'no-lock',
-    'no-parent-lock',
-    'unbounded-lock',
-    'overwrite-ignored',
-    'lock-ignored',
-    'stale-lock-ignored',
-    'newer-under-lock',
-    'move-rejected',
-  ]) {
-    test(
-      'preserves existing bytes and cleans owned staging on $mode',
-      () async {
-        final old = await client.readProps(path);
-        failure = mode;
-        await expectLater(
-          client.uploadDatabase(snapshot.path, path, expected: old),
-          throwsStateError,
-        );
-        expect(files, {
-          live: mode == 'newer-under-lock' ? [9, 8, 7] : previous,
-          sentinel: [99],
-        });
-        expect(dirs, {parent});
-        expect(liveConditions.length, mode == 'move-rejected' ? 1 : 0);
-      },
-    );
-  }
-
-  test('strong ETag still publishes through the locked replace path', () async {
-    expect(WebdavClient.isStrongDatabaseETag(tag), isTrue);
-    final old = await client.readProps(path);
-    await client.uploadDatabase(snapshot.path, path, expected: old);
+  test('replaces an existing database with DELETE then PUT', () async {
+    await client.uploadFile(snapshot.path, path);
     expect(files[live], next);
     expect(files[sentinel], [99]);
-  });
-
-  test('missing or weak ETag still replaces an unchanged remote database',
-      () async {
-    for (final weak in ['', 'W/"v1"']) {
-      files[live] = previous;
-      tag = weak;
-      requests.clear();
-      liveConditions.clear();
-      final old = await client.readProps(path);
-      expect(WebdavClient.isStrongDatabaseETag(old?.eTag), isFalse);
-      await client.uploadDatabase(snapshot.path, path, expected: old);
-      expect(files[live], next, reason: 'etag="$weak"');
-      expect(requests, contains('GET $live'));
-      expect(dirs, {parent});
-    }
-  });
-
-  test(
-    'missing or weak ETag keeps a remote database that changed under the lock',
-    () async {
-      tag = 'W/"v1"';
-      final old = await client.readProps(path);
-      failure = 'newer-under-lock';
-      await expectLater(
-        client.uploadDatabase(snapshot.path, path, expected: old),
-        throwsStateError,
-      );
-      expect(files[live], [9, 8, 7]);
-      expect(files[sentinel], [99]);
-      expect(dirs, {parent});
-    },
-  );
-
-  test('unowned staging directory is not cleaned or modified', () async {
-    failure = 'collection-collision';
-    await expectLater(
-      client.uploadDatabase(snapshot.path, path, expected: null),
-      throwsStateError,
-    );
-    expect(requests.single, startsWith('MKCOL $parent/database-upload-'));
+    expect(requests, contains('DELETE $live'));
+    expect(requests, contains('PUT $live'));
     expect(
-      files.entries.where((e) => e.key.endsWith('/foreign')).single.value,
-      [88],
+      requests.where((item) => item.contains('database-upload-')),
+      isEmpty,
     );
+    expect(requests.where((item) => item.startsWith('MOVE')), isEmpty);
+    expect(requests.where((item) => item.startsWith('LOCK')), isEmpty);
+    expect(requests.where((item) => item.startsWith('UNLOCK')), isEmpty);
   });
 
-  test(
-    'cleanup does not delete unexpected children in an owned collection',
-    () async {
-      final old = await client.readProps(path);
-      failure = 'keep-unexpected-child';
-      await expectLater(
-        client.uploadDatabase(snapshot.path, path, expected: old),
-        throwsStateError,
-      );
-      expect(files[live], previous);
-      final stage = dirs.singleWhere((directory) => directory != parent);
-      expect(files['$stage/foreign'], [88]);
-      expect(files['$stage/snapshot.db'], isNull);
-      expect(requests, isNot(contains('DELETE $stage')));
-    },
-  );
+  test('uploads the first database snapshot with PUT', () async {
+    files.remove(live);
+    await client.uploadFile(snapshot.path, path);
+    expect(files[live], next);
+    expect(requests, contains('PUT $live'));
+    expect(files[sentinel], [99]);
+  });
 
   test('only 404 is interpreted as missing', () async {
     files.remove(live);
@@ -349,14 +128,5 @@ void main() {
         ),
       ),
     );
-  });
-
-  test('empty snapshot stops before any network request', () async {
-    await snapshot.writeAsBytes([]);
-    await expectLater(
-      client.uploadDatabase(snapshot.path, path, expected: null),
-      throwsStateError,
-    );
-    expect(requests, isEmpty);
   });
 }

@@ -1,22 +1,23 @@
 # Full-text translation after fast scrolling
 
-Translation stays lazy: paragraphs are observed with `IntersectionObserver` (`rootMargin: 1280px`) and are not pre-translated for the whole book.
+Translation stays lazy: paragraphs are observed with `IntersectionObserver` (`rootMargin: 240px`) and are not pre-translated for the whole book.
 
-## Why paragraphs were skipped
+## Why paragraphs were skipped or slow
 
-`IntersectionObserver` is the primary trigger, but rapid page turns can miss callbacks. Failed bridge calls were also treated as completed translations, and there was no viewport rescan after scrolling settled. Visible paragraphs could therefore remain in the original language.
+In vertical scrolling (`flow: scrolled`), each chapter is an iframe whose document can be thousands of pixels tall. `getBoundingClientRect()` is relative to that iframe, and the iframe `innerHeight` can equal the full chapter height. Treating every paragraph as visible floods the queue, slows translation, and leaves some on-screen paragraphs untranslated. Relocate-only rescans also miss a settle that happens between relocate events.
 
 ## Recovery
 
-1. After `relocate` (page turn, snap, or scroll settle) and after a section loads, the reader schedules `refreshVisibleTranslations()`.
-2. The scan only considers currently visible elements, using the element's own window so iframe pagination is handled on both axes.
-3. Completed translations are reused from the in-memory element map. Repeating the same source text hits the Dart `translation_cache.db` cache.
-4. Failed or cancelled requests leave the element unmarked and are retried on the next visible refresh.
-5. At most four translation requests run at once so rapid scrolling cannot flood the bridge.
+1. Visibility projects the element rect through `frameElement` (and any nested frames) and intersects it with the top-level `window.innerWidth` / `window.innerHeight`. Documents without a `frameElement` keep using the same top-level viewport.
+2. After `relocate`, after a section loads, and after the outer scroller (`#container` or `.scroller`) settles for about 90ms, the reader schedules `refreshVisibleTranslations()`.
+3. The scan only considers currently visible elements, in top-to-bottom reading order. Off-screen queued items outside a small buffer are dropped without being marked translated, so scrolling back still translates them.
+4. Completed translations are reused from the in-memory element map. Repeating the same source text hits the Dart `translation_cache.db` cache.
+5. Failed or cancelled requests leave the element unmarked and are retried while still visible.
+6. At most eight translation requests run at once so a visible page can finish quickly.
 
 ## Manual check
 
-1. Open a book, enable bilingual or translation-only mode, and wait for the current page to translate.
-2. Fling through several pages, then stop. Every paragraph still on screen should be in the target language.
-3. Scroll back to an earlier page. Cached paragraphs should reappear immediately.
-4. Confirm a normal-speed page turn still translates without waiting for a full-book pass.
+1. Open a book, switch to vertical scrolling, enable bilingual or translation-only mode, and wait for the current screen to translate.
+2. Fling through several screens, then stop. Every paragraph still on screen should be in the target language.
+3. Scroll back to an earlier screen. Cached paragraphs should reappear immediately; previously skipped paragraphs should translate.
+4. Confirm a normal-speed scroll still translates without waiting for a full-book pass.

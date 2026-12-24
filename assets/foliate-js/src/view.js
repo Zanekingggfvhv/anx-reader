@@ -117,6 +117,7 @@ export class View extends HTMLElement {
       e.detail.attach(this.#createOverlayer(e.detail)))
     this.renderer.open(book)
     this.#root.append(this.renderer)
+    this.#bindTranslationScrollContainer()
 
     if (book.sections.some(section => section.mediaOverlay)) {
       book.media.activeClass ||= '-epub-media-overlay-active'
@@ -195,6 +196,13 @@ export class View extends HTMLElement {
     }
 
     this.#translator.scheduleVisibleRefresh()
+  }
+
+  #bindTranslationScrollContainer() {
+    const shadow = this.renderer?.shadowRoot
+    const container = shadow?.getElementById?.('container')
+      ?? shadow?.querySelector?.('#container, .scroller')
+    this.#translator.bindScrollContainer(container)
   }
 
   #onLoad({ doc, index }) {
