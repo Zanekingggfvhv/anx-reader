@@ -89,6 +89,7 @@
   "contextMenuCopy": "Sao chép",
   "contextMenuSearch": "Tìm kiếm",
   "contextMenuTranslate": "Dịch",
+  "contextMenuRetryMissedTranslations": "Dịch phần còn thiếu",
   "contextMenuWriteIdea": "Ghi ý tưởng",
   "contextMenuDelete": "Xóa",
   "contextMenuConfirm": "Xác nhận",

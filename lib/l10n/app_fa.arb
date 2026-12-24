@@ -89,6 +89,7 @@
   "contextMenuCopy": "کپی",
   "contextMenuSearch": "جستجو",
   "contextMenuTranslate": "ترجمه",
+  "contextMenuRetryMissedTranslations": "ترجمه موارد جاافتاده",
   "contextMenuWriteIdea": "نوشتن ایده",
   "contextMenuDelete": "حذف",
   "contextMenuConfirm": "تأیید",

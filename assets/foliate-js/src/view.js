@@ -636,6 +636,14 @@ export class View extends HTMLElement {
   clearTranslations() {
     this.#translator.clearTranslations()
   }
+
+  retryMissedTranslations(cfi) {
+    return this.#translator.retryMissedTranslations({
+      cfi,
+      resolveCfi: value => this.resolveCFI(value),
+      getContents: () => this.renderer?.getContents?.() ?? [],
+    })
+  }
 }
 
 customElements.define('foliate-view', View)

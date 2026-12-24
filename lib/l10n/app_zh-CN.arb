@@ -90,6 +90,7 @@
   "contextMenuCopy": "复制",
   "contextMenuSearch": "搜索",
   "contextMenuTranslate": "翻译",
+  "contextMenuRetryMissedTranslations": "补翻遗漏",
   "contextMenuWriteIdea": "批注",
   "contextMenuDelete": "删除",
   "contextMenuConfirm": "确认",

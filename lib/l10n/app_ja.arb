@@ -89,6 +89,7 @@
   "contextMenuCopy": "コピー",
   "contextMenuSearch": "検索",
   "contextMenuTranslate": "翻訳",
+  "contextMenuRetryMissedTranslations": "未翻訳を再翻訳",
   "contextMenuWriteIdea": "アイデアを書く",
   "contextMenuDelete": "削除",
   "contextMenuConfirm": "確認",

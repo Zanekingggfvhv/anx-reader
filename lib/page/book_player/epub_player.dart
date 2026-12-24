@@ -145,6 +145,15 @@ class EpubPlayerState extends ConsumerState<EpubPlayer>
       ''');
   }
 
+  void retryMissedTranslations(String cfi) {
+    final encodedCfi = jsonEncode(cfi);
+    webViewController.execute('''
+      if (typeof reader !== 'undefined' && typeof reader.view !== 'undefined' && reader.view.retryMissedTranslations) {
+        reader.view.retryMissedTranslations($encodedCfi);
+      }
+      ''');
+  }
+
   Future<void> goToPercentage(double value) async {
     await webViewController.execute('''
       goToPercent($value); 

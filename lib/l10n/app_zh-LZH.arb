@@ -89,6 +89,7 @@
   "contextMenuCopy": "撰錄",
   "contextMenuSearch": "索隱",
   "contextMenuTranslate": "翻譯",
+  "contextMenuRetryMissedTranslations": "補翻遺漏",
   "contextMenuWriteIdea": "記思",
   "contextMenuDelete": "刪除",
   "contextMenuConfirm": "確認",

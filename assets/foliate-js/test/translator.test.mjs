@@ -25,7 +25,7 @@ class FakeElement {
     this.rect = rect
     this.#source = text
     if (text) {
-      this.childNodes = [{ nodeType: 3, textContent: text }]
+      this.childNodes = [{ nodeType: 3, textContent: text, parentElement: this }]
     }
   }
   #source = ''
@@ -35,6 +35,7 @@ class FakeElement {
     String(value).split(/\s+/).filter(Boolean).forEach(name => this.classList.add(name))
   }
   get className() { return this._className ?? '' }
+  get parentElement() { return this.parent }
   get innerText() {
     const translation = this.querySelector('.translated-text')
     const source = this.childNodes
@@ -46,7 +47,7 @@ class FakeElement {
   get textContent() { return this.#source }
   set textContent(value) {
     this.#source = String(value ?? '')
-    this.childNodes = [{ nodeType: 3, textContent: this.#source }]
+    this.childNodes = [{ nodeType: 3, textContent: this.#source, parentElement: this }]
   }
   getBoundingClientRect() { return this.rect }
   hasAttribute(name) { return this.attributes.has(name) }
@@ -173,6 +174,15 @@ function fakeScroller() {
     removeEventListener(type) { listeners.delete(type) },
     scroll() { listeners.get('scroll')?.() },
   }
+}
+
+function selectionContents(doc, node) {
+  doc.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    getRangeAt: () => ({ startContainer: node }),
+  })
+  return [{ index: 0, doc }]
 }
 
 async function loadTranslator() {
@@ -359,4 +369,70 @@ test('reentering a previously scrolled-past paragraph translates it', async () =
   scroller.scroll()
   await delay(150)
   assert.equal(skipped.querySelector('.translated-text')?.textContent, 'ZH:Skipped paragraph')
+})
+
+test('manual retry translates the selected paragraph first and skips rendered translations', async () => {
+  const selected = paragraph('Selected missed', 40)
+  const already = paragraph('Already translated', 90)
+  const visibleMissed = paragraph('Visible missed', 140)
+  const hidden = paragraph('Hidden missed', 2400)
+  let release
+  let gating = false
+  const gate = new Promise(resolve => { release = resolve })
+  const started = []
+  const bridge = installDom(async text => {
+    started.push(text)
+    if (gating) await gate
+    return `ZH:${text}`
+  })
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const doc = makeDocument([selected, already, visibleMissed, hidden])
+  translator.observeDocument(doc)
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  selected.querySelector('.translated-text').remove()
+  visibleMissed.querySelector('.translated-text').remove()
+  started.length = 0
+  bridge.calls.length = 0
+  gating = true
+
+  const retry = translator.retryMissedTranslations({
+    getContents: () => selectionContents(doc, selected.childNodes[0]),
+  })
+  while (started.length < 1) await delay(5)
+  assert.equal(started[0], 'Selected missed')
+  release()
+  await retry
+
+  assert.equal(selected.querySelector('.translated-text')?.textContent, 'ZH:Selected missed')
+  assert.equal(visibleMissed.querySelector('.translated-text')?.textContent, 'ZH:Visible missed')
+  assert.equal(already.querySelector('.translated-text')?.textContent, 'ZH:Already translated')
+  assert.equal(hidden.querySelector('.translated-text'), null)
+  assert.deepEqual(bridge.calls, ['Selected missed', 'Visible missed'])
+})
+
+test('manual retry observes an untracked selected block and uses the selection CFI', async () => {
+  const observed = paragraph('Observed paragraph', 20)
+  const unusual = new FakeElement('p', 'Unusual missed paragraph', rect(80))
+  const bridge = installDom(async text => `ZH:${text}`)
+  const { Translator, TranslationMode } = await loadTranslator()
+  const translator = new Translator()
+  const doc = makeDocument([observed])
+  translator.observeDocument(doc)
+  unusual.ownerDocument = doc
+  doc.body.appendChild(unusual)
+  await translator.setTranslationMode(TranslationMode.BILINGUAL)
+  assert.equal(unusual.querySelector('.translated-text'), null)
+
+  await translator.retryMissedTranslations({
+    cfi: 'epubcfi(/6/2!/4/2)',
+    resolveCfi: () => ({
+      index: 0,
+      anchor: () => ({ startContainer: unusual.childNodes[0] }),
+    }),
+    getContents: () => [{ index: 0, doc }],
+  })
+
+  assert.equal(unusual.querySelector('.translated-text')?.textContent, 'ZH:Unusual missed paragraph')
+  assert.equal(bridge.calls.includes('Unusual missed paragraph'), true)
 })

@@ -89,6 +89,7 @@
   "contextMenuCopy": "Copier",
   "contextMenuSearch": "Rechercher",
   "contextMenuTranslate": "Traduire",
+  "contextMenuRetryMissedTranslations": "Traduire les manquants",
   "contextMenuWriteIdea": "Écrire une Idée",
   "contextMenuDelete": "Supprimer",
   "contextMenuConfirm": "Confirmer",

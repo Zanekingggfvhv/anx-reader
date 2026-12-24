@@ -89,6 +89,7 @@
   "contextMenuCopy": "Kopyala",
   "contextMenuSearch": "Ara",
   "contextMenuTranslate": "Çevir",
+  "contextMenuRetryMissedTranslations": "Eksikleri çevir",
   "contextMenuWriteIdea": "Fikir Yaz",
   "contextMenuDelete": "Sil",
   "contextMenuConfirm": "Onayla",

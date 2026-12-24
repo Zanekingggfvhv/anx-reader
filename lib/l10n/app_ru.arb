@@ -89,6 +89,7 @@
   "contextMenuCopy": "Копировать",
   "contextMenuSearch": "Поиск",
   "contextMenuTranslate": "Перевод",
+  "contextMenuRetryMissedTranslations": "Перевести пропущенное",
   "contextMenuWriteIdea": "Блокнот",
   "contextMenuDelete": "Удалить",
   "contextMenuConfirm": "Подтвердить",

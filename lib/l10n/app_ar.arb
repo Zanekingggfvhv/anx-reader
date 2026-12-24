@@ -89,6 +89,7 @@
   "contextMenuCopy": "نسخ",
   "contextMenuSearch": "بحث",
   "contextMenuTranslate": "ترجمة",
+  "contextMenuRetryMissedTranslations": "ترجمة الناقص",
   "contextMenuWriteIdea": "كتابة فكرة",
   "contextMenuDelete": "حذف",
   "contextMenuConfirm": "تأكيد",

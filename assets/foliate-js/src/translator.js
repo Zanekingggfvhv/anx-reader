@@ -477,10 +477,10 @@ export class Translator {
     element.classList.remove('translation-source-hidden')
   }
 
-  #visibleObservedElements() {
+  #visibleObservedElements(margin = 0) {
     const visible = []
     this.observedElements.forEach(element => {
-      if (this.#isElementVisible(element)) visible.push(element)
+      if (this.#isElementVisible(element, margin)) visible.push(element)
     })
     visible.sort((a, b) => {
       const topA = this.#projectRectToTopWindow(a)?.top ?? 0
@@ -540,6 +540,83 @@ export class Translator {
         this.#updateElementDisplay(element, translationWrapper)
       }
     })
+  }
+
+  #hasRenderedTranslation(element) {
+    return Boolean(element?.querySelector?.('.translated-text'))
+  }
+
+  #ensureObserved(element) {
+    if (!element || this.observedElements.has(element)) return
+    this.#observer.observe(element)
+    this.observedElements.add(element)
+  }
+
+  #closestTranslatableBlock(node) {
+    let element = node?.nodeType === 1 ? node : node?.parentElement
+    const blocks = new Set(['p', 'div', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+    while (element) {
+      if (this.observedElements.has(element)) return element
+      if (blocks.has(element.tagName?.toLowerCase?.())) return element
+      element = element.parentElement
+    }
+    return null
+  }
+
+  #resolveSelectedParagraph({ cfi, resolveCfi, getContents } = {}) {
+    let node = null
+    if (cfi && typeof resolveCfi === 'function') {
+      try {
+        const resolved = resolveCfi(cfi)
+        const contents = getContents?.() ?? []
+        const match = contents.find(item => item.index === resolved?.index) ?? contents[0]
+        const range = resolved?.anchor?.(match?.doc)
+        node = range?.startContainer ?? range?.commonAncestorContainer ?? null
+      } catch (error) {
+        console.warn('Could not resolve selection CFI for missed translation:', error)
+      }
+    }
+    if (!node) {
+      for (const item of getContents?.() ?? []) {
+        const selection = item?.doc?.getSelection?.()
+        if (selection && !selection.isCollapsed && selection.rangeCount) {
+          node = selection.getRangeAt(0).startContainer
+          break
+        }
+      }
+    }
+    return this.#closestTranslatableBlock(node)
+  }
+
+  #prepareForcedRetry(element) {
+    if (!element || this.#hasRenderedTranslation(element)) return false
+    // Stale in-memory state without a rendered translation must not block retry.
+    this.#translatedElements.delete(element)
+    return true
+  }
+
+  // Manual retry from the selection menu: force the long-pressed paragraph
+  // first, then sweep visible paragraphs that still have no rendered translation.
+  async retryMissedTranslations(options = {}) {
+    if (this.#translationMode === TranslationMode.OFF) return
+
+    const selected = this.#resolveSelectedParagraph(options)
+    if (selected) this.#ensureObserved(selected)
+
+    const pending = []
+    const visibleMissed = this.#visibleObservedElements(200)
+      .filter(element => element !== selected && this.#prepareForcedRetry(element))
+    const selectedNeedsRetry = selected && this.#prepareForcedRetry(selected)
+    const ordered = [
+      ...(selectedNeedsRetry ? [selected] : []),
+      ...visibleMissed,
+    ]
+    this.#enqueueVisibleInReadingOrder(ordered)
+    ordered.forEach(element => {
+      const completion = this.#completions.get(element)?.completion
+      if (completion) pending.push(completion)
+    })
+    if (pending.length > 0) await Promise.allSettled(pending)
   }
 
   destroy() {

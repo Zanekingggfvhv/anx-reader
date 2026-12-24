@@ -89,6 +89,7 @@
   "contextMenuCopy": "복사",
   "contextMenuSearch": "검색",
   "contextMenuTranslate": "번역",
+  "contextMenuRetryMissedTranslations": "누락 번역",
   "contextMenuWriteIdea": "아이디어 작성",
   "contextMenuDelete": "삭제",
   "contextMenuConfirm": "확인",
