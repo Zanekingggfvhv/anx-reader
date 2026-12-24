@@ -27,7 +27,7 @@ class GoogleApiTranslateProvider extends TranslateServiceProvider {
     bool isFullText = false,
   }) {
     return convertStreamToWidget(
-      translateStream(text, from, to, contextText: contextText),
+      translateStreamCached(text, from, to, contextText: contextText),
     );
   }
 
