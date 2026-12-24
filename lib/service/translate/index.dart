@@ -8,6 +8,7 @@ import 'package:anx_reader/service/translate/ai.dart';
 import 'package:anx_reader/service/translate/deepl.dart';
 import 'package:anx_reader/service/translate/google_api.dart';
 import 'package:anx_reader/service/translate/microsoft_api.dart';
+import 'package:anx_reader/service/translate/translation_cache.dart';
 import 'package:anx_reader/service/translate/web_view.dart';
 import 'package:anx_reader/utils/env_var.dart';
 import 'package:anx_reader/utils/log/common.dart';
@@ -97,6 +98,57 @@ abstract class TranslateServiceProvider {
     bool isFullText = false,
   });
 
+  /// Stream translation with a local SQLite read-through / write-through cache.
+  /// Cache failures fall open to the original [translateStream] flow.
+  Stream<String> translateStreamCached(
+    String text,
+    LangListEnum from,
+    LangListEnum to, {
+    String? contextText,
+    bool isFullText = false,
+  }) async* {
+    try {
+      final cached = await TranslationCache.instance.lookup(
+        provider: service.name,
+        sourceLang: from.code,
+        targetLang: to.code,
+        text: text,
+      );
+      if (cached != null && cached.isNotEmpty) {
+        yield cached;
+        return;
+      }
+    } catch (e) {
+      AnxLog.warning('Translation cache lookup failed: $e');
+    }
+
+    String? lastResult;
+    await for (final result in translateStream(
+      text,
+      from,
+      to,
+      contextText: contextText,
+      isFullText: isFullText,
+    )) {
+      lastResult = result;
+      yield result;
+    }
+
+    if (TranslationCache.isCacheableResult(lastResult)) {
+      try {
+        await TranslationCache.instance.store(
+          provider: service.name,
+          sourceLang: from.code,
+          targetLang: to.code,
+          text: text,
+          translatedText: lastResult!,
+        );
+      } catch (e) {
+        AnxLog.warning('Translation cache store failed: $e');
+      }
+    }
+  }
+
   /// Translate text only (no widget), with retry logic.
   Future<String> translateTextOnly(
     String text,
@@ -110,7 +162,7 @@ abstract class TranslateServiceProvider {
     for (int attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         String? lastResult;
-        await for (String result in translateStream(
+        await for (String result in translateStreamCached(
           text,
           from,
           to,
